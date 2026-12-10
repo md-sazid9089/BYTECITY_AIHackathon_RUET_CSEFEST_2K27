@@ -312,6 +312,8 @@ def protect(s: str, store: Store) -> str:
     s = re.sub(r"\b(\d+)\s+and\s+(?:over|above|up)\b", r"\1 _or_more", s)
     # "city or district" names one place (home_geo / geo), not two conditions.
     s = re.sub(r"\b(city|town|district|area)\s*(?:,\s*)?(?:or|/)\s*(?:the\s+)?(?:city|town|district|area)\b", r"\1", s)
+    # A leading window modifies the aggregate whose description follows it.
+    s = re.sub(r"^(" + _WINDOW_RE.pattern + r")\s*,\s*", r"\1 ", s)
     # A time window set off by commas (", in the 90 minutes before this one,") belongs to
     # its subject; keep the commas when an outcome or a connective follows.
     s = re.sub(

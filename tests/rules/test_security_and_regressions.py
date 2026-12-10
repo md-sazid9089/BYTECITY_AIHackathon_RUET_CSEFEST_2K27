@@ -252,3 +252,26 @@ def test_time_window_between_commas_stays_with_its_subject(text, expected):
     cond, outcome, stop = asyncio.run(compile_rule_text(text, use_fallback=False))
     assert cond.to_dict() == expected
     assert (outcome.decision, outcome.reason, stop) == ("HOLD", "MULE_ACTIVITY", False)
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        (
+            "When in the 25 minutes before this payment, the number of prior outgoing payments "
+            "(transfers, MFS cash-outs, card payments or bill payments) from the same account "
+            "is more than 37, approve it with no fraud reason and don't check any further rules.",
+            ({"fact": "f.out_count_25m", "op": "gt", "value": 37}, "APPROVE", "NONE", True),
+        ),
+        (
+            "Hold it for the analysts as a dormant reactivation when in the 30 minutes before this "
+            "payment, the total amount of outgoing payments (transfers, MFS cash-outs, card payments "
+            "or bill payments) of the same account, including this one, is at least 789. If that "
+            "matches, keep checking the rest.",
+            ({"fact": "f.out_sum_30m_inc", "op": "gte", "value": 789}, "HOLD", "DORMANT_REACTIVATION", False),
+        ),
+    ],
+)
+def test_leading_time_window_stays_with_its_aggregate(text, expected):
+    cond, outcome, stop = _c(text)
+    assert (cond.to_dict(), outcome.decision, outcome.reason, stop) == expected
