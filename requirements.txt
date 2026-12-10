@@ -6,8 +6,7 @@
 fastapi==0.121.2
 uvicorn[standard]==0.38.0
 httpx==0.28.1
-httpx2==2.16.0
-openai==3.66.0
+httpx2==2.18.1
 
 # tests
 pytest==9.1.1
