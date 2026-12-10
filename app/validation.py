@@ -65,6 +65,12 @@ def _positive_int(value: Any) -> int:
     return value
 
 
+def _non_negative_int(value: Any) -> int:
+    if _INTEGER(value) < 0:
+        raise InvalidRequest("INVALID_FIELD")
+    return value
+
+
 def _iso_string(value: Any, pattern: re.Pattern[str], parse: Callable[[str], object]) -> str:
     if not pattern.fullmatch(_STRING(value)):
         raise InvalidRequest("INVALID_FIELD")
@@ -125,21 +131,21 @@ _CUSTOMER = _record({
     "id": _STRING,
     "segment": _one_of("STUDENT", "SALARIED", "BUSINESS", "ELDERLY", "EXPAT_FAMILY", "GENERAL"),
     "age_band": _one_of("18-25", "26-35", "36-45", "46-59", "60+"),
-    "account_age_days": _INTEGER,
-    "last_active_days": _INTEGER,
-    "avg_monthly_out": _INTEGER,
+    "account_age_days": _non_negative_int,
+    "last_active_days": _non_negative_int,
+    "avg_monthly_out": _non_negative_int,
     "home_geo": _STRING,
 })
 _PAYEE_FIELDS = {"account_id": _STRING, "bank": _STRING, "name": _STRING}
 _COUNTERPARTY = _record({**_PAYEE_FIELDS, "first_seen": _date}, nullable=("first_seen",))
 _BENEFICIARY = _record(_PAYEE_FIELDS)
 _MERCHANT = _record({"id": _STRING, "category": _STRING, "country": _STRING})
-_ACCOUNT = _record({"account_id": _STRING, "customer_id": _STRING, "balance": _INTEGER})
+_ACCOUNT = _record({"account_id": _STRING, "customer_id": _STRING, "balance": _non_negative_int})
 _CONFIG = _record({
     "night_start": _timestamp,
     "night_end": _timestamp,
-    "hold_capacity_per_hour": _INTEGER,
-    "gap_timeout_ms": _INTEGER,
+    "hold_capacity_per_hour": _non_negative_int,
+    "gap_timeout_ms": _non_negative_int,
     "accounts": _accounts,
     "rules": _OBJECT,
 })
@@ -172,7 +178,7 @@ _EVENT_FIELDS = {
     "BILL_PAY": _record({**_MONEY_FIELDS, "biller_category": _STRING}),
     "SALARY_CREDIT": _record({**_MONEY_FIELDS, "source": _STRING}),
     "REMITTANCE_IN": _record({**_MONEY_FIELDS, "source_country": _STRING}),
-    "ANALYST_VERDICT": _record({"ref_seq": _INTEGER, "verdict": _one_of("FRAUD", "LEGIT")}),
+    "ANALYST_VERDICT": _record({"ref_seq": _positive_int, "verdict": _one_of("FRAUD", "LEGIT")}),
 }
 
 
