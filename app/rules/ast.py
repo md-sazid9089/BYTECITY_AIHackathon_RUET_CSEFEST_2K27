@@ -215,7 +215,7 @@ def condition_from_dict(obj: Any, level: int = 1) -> Condition:
                 raise AstError(f"{op} needs a list")
             value = tuple(value)
         if isinstance(value, float):
-            if value != int(value):
+            if not value.is_integer():  # also rejects NaN and infinities
                 raise AstError("numbers in rules are whole")
             value = int(value)
         leaf = Leaf(fact, op, value)
