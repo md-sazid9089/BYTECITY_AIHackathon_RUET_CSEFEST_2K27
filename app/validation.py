@@ -221,7 +221,5 @@ def _check_money_accounts(event: dict[str, Any], accounts: AccountOwners) -> Non
 
     if event["type"] == "TRANSFER" and event["rail"] == "INTERNAL":
         target = event["counterparty"]["account_id"]
-        if target == source:
-            raise InvalidRequest("INVALID_FIELD")
         if target not in accounts:
             raise InvalidRequest("UNKNOWN_ACCOUNT")
