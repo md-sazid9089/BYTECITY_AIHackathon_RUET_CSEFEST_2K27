@@ -994,6 +994,7 @@ def make_grounder(store: Store, uncertain: list[str]):
             return _enum_leaf("event.customer.age_band", s_now, store)
 
         cmp = _find_comparator(s_now)
+        _check_single_comparison(s_now, cmp)
         subject = s_now
         if cmp is not None:
             subject = (s_now[: cmp.span[0]] + " " + s_now[cmp.span[1] :]).strip()
@@ -1030,6 +1031,7 @@ def make_grounder(store: Store, uncertain: list[str]):
             if re.search(pat, s_now):
                 if fact == "event.amount" and _agg_of(s_now) in ("sum", "max"):
                     continue
+                _check_no_stray_enum(fact, s_now)
                 return _ground_fact(fact, kind, cmp, s_now, subject, store, uncertain, leaf_text)
         # 4) something the table does not define (risk score, ...)
         if cmp is None:
@@ -1038,6 +1040,40 @@ def make_grounder(store: Store, uncertain: list[str]):
         return _leaf_from_cmp(UNKNOWN_PREFIX + re.sub(r"[^a-z0-9]+", "_", subject)[:40], cmp, store, "any")
 
     return ground
+
+
+_NUM_CMP_RE = re.compile(
+    rf"\b(?:at\s+least|at\s+most|no\s+more\s+than|no\s+less\s+than|no\s+fewer\s+than|more\s+than|less\s+than|fewer\s+than)\s+{_N}"
+    rf"|(?<![\w.]){_N}(?:\s+[a-z'%-]+){{0,4}}?\s+_or_(?:more|less)\b"
+)
+
+
+def _check_single_comparison(s: str, cmp: "_Cmp | None") -> None:
+    """A leaf holds exactly one comparison; anything more means a clause
+    would be dropped, so refuse instead of guessing."""
+    spans = []
+    for m in _NUM_CMP_RE.finditer(s):
+        if not any(a < m.end() and m.start() < b for a, b in spans):
+            spans.append(m.span())
+    if len(spans) > 1:
+        raise GrammarError(f"more than one comparison in one condition: {s!r}")
+    if cmp is not None and cmp.op in ("gt", "gte", "lt", "lte") and spans:
+        a, b = spans[0]
+        if not (a < cmp.span[1] and cmp.span[0] < b):
+            raise GrammarError(f"comparison and threshold disagree in {s!r}")
+
+
+_ENUM_SIGNALS = {
+    "event.rail": r"\b(?:rtgs|npsb|beftn)\b",
+    "event.entry_mode": r"\bonline\b|\bpoint\s+of\s+sale\b",
+    "event.customer.segment": r"\b(?:students?|salaried|elderly|expat)\b",
+}
+
+
+def _check_no_stray_enum(fact: str, s: str) -> None:
+    for owner, pat in _ENUM_SIGNALS.items():
+        if owner != fact and re.search(pat, s):
+            raise GrammarError(f"{owner} value left over while reading {fact}: {s!r}")
 
 
 def _match_since(s: str, store: Store) -> tuple[str | None, bool]:
