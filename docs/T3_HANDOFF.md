@@ -2,7 +2,7 @@
 
 **Owner**: Sazid (T3 — fact registry + feature engine).
 **Branch**: `feature/features-dashboard`.
-**Latest commit**: `<fill in after push>` (see next commit; the final hash is updated in a follow-up commit per the standing rules — no amend).
+**Latest commit**: `7e192da` (the hash this doc was first pushed at; see `git log` for anything after this).
 
 This doc is a one-stop reference for the lead and for T1/T2 to wire T3 in correctly. Everything below is already on the branch above; no further changes to T3 code are needed before deploy.
 
