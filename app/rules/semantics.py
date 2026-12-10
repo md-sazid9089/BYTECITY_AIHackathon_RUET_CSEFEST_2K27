@@ -85,3 +85,92 @@ BUILTINS = frozenset(
 )
 
 
+# --------------------------------------------------------------- features (49)
+@dataclass(frozen=True)
+class FeatureSpec:
+    name: str
+    agg: str  # count | sum | max | distinct | latest | since
+    types: frozenset
+    key: str  # account | customer | card | device | payee
+    window: int | None  # minutes; None = whole earlier night
+    filter: str | None = None  # failed | success | big10000 | small100 | newpayee
+    inc: bool = False  # current event counts if it qualifies
+    field: str | None = None  # what distinct/latest reads: agent|sender|customer|device|memo|method|new_device
+
+
+def _f(*a, **k) -> FeatureSpec:
+    return FeatureSpec(*a, **k)
+
+
+_T = frozenset
+FEATURES: tuple[FeatureSpec, ...] = (
+    _f("f.agents_90m", "distinct", _T({"MFS_CASHOUT"}), "account", 90, inc=True, field="agent"),
+    _f("f.bills_20m", "count", _T({"BILL_PAY"}), "account", 20),
+    _f("f.card_30m", "count", _T({"CARD_TXN"}), "card", 30),
+    _f("f.card_cnt_5m", "count", _T({"CARD_TXN"}), "card", 5),
+    _f("f.card_count_10m", "count", _T({"CARD_TXN"}), "card", 10),
+    _f("f.card_max_120m", "max", _T({"CARD_TXN"}), "card", 120, inc=True),
+    _f("f.card_max_30m", "max", _T({"CARD_TXN"}), "card", 30),
+    _f("f.card_txn_15m", "count", _T({"CARD_TXN"}), "card", 15),
+    _f("f.cash_count_60m", "count", _T({"MFS_CASHOUT"}), "customer", 60),
+    _f("f.cash_max_45m", "max", _T({"MFS_CASHOUT"}), "account", 45),
+    _f("f.cashouts_10m", "count", _T({"MFS_CASHOUT"}), "account", 10),
+    _f("f.cp_senders_30m", "distinct", _T({"TRANSFER"}), "payee", 30, inc=True, field="sender"),
+    _f("f.cust_amt_60m", "sum", _T({"TRANSFER", "LOGIN"}), "customer", 60),
+    _f("f.dev_big_60m", "count", _T({"TRANSFER", "MFS_CASHOUT"}), "device", 60, filter="big10000"),
+    _f("f.dev_fail_30m", "count", _T({"LOGIN"}), "device", 30, filter="failed"),
+    _f("f.dev_people_60m", "distinct", _T({"LOGIN", "TRANSFER"}), "device", 60, field="customer"),
+    _f("f.devices_60m", "distinct", _T({"LOGIN"}), "customer", 60, field="device"),
+    _f("f.failed_25m", "count", _T({"LOGIN"}), "customer", 25, filter="failed"),
+    _f("f.failed_logins_20m", "count", _T({"LOGIN"}), "customer", 20, filter="failed"),
+    _f("f.failed_logins_30m", "count", _T({"LOGIN"}), "customer", 30, filter="failed"),
+    _f("f.failed_logins_45m", "count", _T({"LOGIN"}), "customer", 45, filter="failed"),
+    _f("f.failed_logins_60m", "count", _T({"LOGIN"}), "customer", 60, filter="failed"),
+    _f("f.last_memo", "latest", _T({"TRANSFER"}), "account", None, field="memo"),
+    _f("f.last_out_memo", "latest", _T({"TRANSFER", "MFS_CASHOUT"}), "account", None, field="memo"),
+    _f("f.last_reset_method", "latest", _T({"PASSWORD_RESET"}), "customer", None, field="method"),
+    _f("f.mins_since_device_change", "since", _T({"DEVICE_CHANGE"}), "customer", None),
+    _f("f.mins_since_fail", "since", _T({"LOGIN"}), "customer", None, filter="failed"),
+    _f("f.mins_since_login", "since", _T({"LOGIN"}), "customer", None, filter="success"),
+    _f("f.mins_since_out", "since", OUT_TYPES, "account", None),
+    _f("f.mins_since_reset", "since", _T({"PASSWORD_RESET"}), "customer", None),
+    _f("f.mins_since_sim_swap", "since", _T({"SIM_SWAP"}), "customer", None),
+    _f("f.new_device", "latest", _T({"DEVICE_CHANGE"}), "customer", None, field="new_device"),
+    _f("f.out_cnt_60m", "count", OUT_TYPES, "account", 60),
+    _f("f.out_count_10m", "count", OUT_TYPES, "account", 10),
+    _f("f.out_count_15m", "count", OUT_TYPES, "account", 15),
+    _f("f.out_count_20m", "count", OUT_TYPES, "account", 20),
+    _f("f.out_count_25m", "count", OUT_TYPES, "account", 25),
+    _f("f.out_count_30m", "count", OUT_TYPES, "account", 30),
+    _f("f.out_new_sum_90m", "sum", _T({"TRANSFER"}), "account", 90, filter="newpayee"),
+    _f("f.out_sum_30m_inc", "sum", OUT_TYPES, "account", 30, inc=True),
+    _f("f.out_sum_15m", "sum", OUT_TYPES, "account", 15),
+    _f("f.out_sum_30m", "sum", OUT_TYPES, "account", 30),
+    _f("f.out_sum_60m", "sum", OUT_TYPES, "account", 60),
+    _f("f.out_sum_90m", "sum", OUT_TYPES, "account", 90),
+    _f("f.payers_60m", "distinct", _T({"TRANSFER"}), "payee", 60, field="sender"),
+    _f("f.senders_15m", "distinct", _T({"TRANSFER"}), "payee", 15, inc=True, field="sender"),
+    _f("f.senders_to_cp_60m", "distinct", _T({"TRANSFER"}), "payee", 60, inc=True, field="sender"),
+    _f("f.small_card_10m", "count", _T({"CARD_TXN"}), "card", 10, filter="small100"),
+    _f("f.tr_max_60m", "max", _T({"TRANSFER"}), "account", 60),
+)
+FEATURE_NAMES = frozenset(f.name for f in FEATURES)
+assert len(FEATURES) == 49 == len(FEATURE_NAMES)
+
+# Facts that are echoed in responses: known built-ins and features only.
+ECHOABLE_FACTS = BUILTINS | FEATURE_NAMES
+KNOWN_FACTS = EVENT_PATHS | ECHOABLE_FACTS
+
+# Prefix for names the table does not define.  They always resolve missing
+# and are never echoed (PS §8.2: such names are not graded).
+UNKNOWN_PREFIX = "unknown."
+
+
+def is_known_fact(name: str) -> bool:
+    return name in KNOWN_FACTS
+
+
+def is_echoable(name: str) -> bool:
+    return name in ECHOABLE_FACTS
+
+
