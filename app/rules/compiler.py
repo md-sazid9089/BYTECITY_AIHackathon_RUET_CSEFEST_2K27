@@ -12,8 +12,11 @@ caller answers 422 and keeps the previous ruleset / default-only).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
+import os
 import threading
+import weakref
 from typing import Any
 
 from .ast import (
@@ -27,35 +30,54 @@ from .ast import (
 )
 from .evaluator import collect_fact_dependencies
 from .grammar import GrammarError, parse_rule_text
+from .semantics import KNOWN_FACTS
 
 log = logging.getLogger("night_watch.rules")
 
-COMPILER_VERSION = "t2-grammar-1"
+COMPILER_VERSION = "t2-grammar-2"
 
 
 class CompilationError(Exception):
     """The ruleset could not be turned into rules (answer 422 COMPILATION_FAILED)."""
 
 
+# ---------------------------------------------------------------- budgets
+# The whole HTTP request has 8 s (sequencing wait + compile + reply).  T1
+# passes the time it can still spare as ``budget_s``; without it we use a
+# conservative default so retries never eat the request.
+DEFAULT_BUDGET_S = float(os.environ.get("NIGHT_WATCH_COMPILE_BUDGET", "4.5"))
+HEADROOM_S = 0.25          # left for validation and building the response
+MIN_CALL_S = 0.75          # no provider call is started with less than this
+MAX_ATTEMPTS = 2           # one retry at most
+RETRY_PAUSE_S = 0.2
+MAX_CONCURRENT_CALLS = int(os.environ.get("NIGHT_WATCH_LLM_CONCURRENCY", "8"))
+
+
 # ---------------------------------------------------------------- text cache
-# Content-addressed: keyed by compiler version + exact rule text, never by
-# rule id or ruleset version.  Values are immutable, so sharing across
-# sessions is safe.
-_CACHE: dict[tuple[str, str], tuple[Condition, Outcome, bool]] = {}
+# Content-addressed: keyed by compiler version + keyword-table digest + exact
+# rule text, never by rule id or ruleset version.  Values are immutable, so
+# sharing across sessions is safe.  Only confident results are stored; a
+# result produced while the provider was failing is not.
+REGISTRY_DIGEST = hashlib.sha256("\n".join(sorted(KNOWN_FACTS)).encode()).hexdigest()[:12]
+_CACHE: dict[tuple[str, str, str], tuple[Condition, Outcome, bool]] = {}
 _CACHE_LOCK = threading.Lock()
 _CACHE_MAX = 4096
 
 
+def _key(text: str) -> tuple[str, str, str]:
+    return (COMPILER_VERSION, REGISTRY_DIGEST, text)
+
+
 def _cache_get(text: str):
     with _CACHE_LOCK:
-        return _CACHE.get((COMPILER_VERSION, text))
+        return _CACHE.get(_key(text))
 
 
 def _cache_put(text: str, value) -> None:
     with _CACHE_LOCK:
         if len(_CACHE) >= _CACHE_MAX:
-            _CACHE.clear()
-        _CACHE[(COMPILER_VERSION, text)] = value
+            _CACHE.pop(next(iter(_CACHE)))  # drop the oldest entry
+        _CACHE[_key(text)] = value
 
 
 def clear_cache() -> None:
@@ -63,13 +85,68 @@ def clear_cache() -> None:
         _CACHE.clear()
 
 
+def cache_size() -> int:
+    with _CACHE_LOCK:
+        return len(_CACHE)
+
+
+# One in-flight compilation per (loop, text): identical rule texts compiled at
+# the same time share one provider call.  Callers wait through
+# ``asyncio.shield`` so cancelling one caller never cancels the others.
+_INFLIGHT: dict[tuple, asyncio.Task] = {}
+_SEMAPHORES: "weakref.WeakKeyDictionary[asyncio.AbstractEventLoop, asyncio.Semaphore]" = weakref.WeakKeyDictionary()
+
+
+def _semaphore() -> asyncio.Semaphore:
+    loop = asyncio.get_running_loop()
+    sem = _SEMAPHORES.get(loop)
+    if sem is None:
+        sem = _SEMAPHORES[loop] = asyncio.Semaphore(MAX_CONCURRENT_CALLS)
+    return sem
+
+
 # ---------------------------------------------------------------- one rule
 
 
-async def compile_rule_text(text: str, *, use_fallback: bool = True) -> tuple[Condition, Outcome, bool]:
-    cached = _cache_get(text)
-    if cached is not None:
-        return cached
+async def _call_fallback(text: str, deadline: float, grammar_condition: Condition | None):
+    """Ask the provider within the deadline; at most MAX_ATTEMPTS calls.
+    Returns a cross-checked (condition, outcome, stop) or None."""
+    from . import llm_fallback
+
+    loop = asyncio.get_running_loop()
+    structured = True
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        remaining = deadline - loop.time() - HEADROOM_S
+        if remaining < MIN_CALL_S:
+            log.warning("compiler fallback skipped: %.2fs left", remaining)
+            return None
+        try:
+            async with _semaphore():
+                remaining = deadline - loop.time() - HEADROOM_S
+                if remaining < MIN_CALL_S:
+                    return None
+                cand = await asyncio.wait_for(
+                    llm_fallback.translate(text, timeout=remaining, structured=structured), remaining
+                )
+            llm_fallback.cross_check(text, *cand, grammar_condition=grammar_condition)
+            return cand
+        except asyncio.TimeoutError:
+            log.warning("compiler fallback timed out (attempt %d)", attempt)
+            return None  # no time left for another try
+        except Exception as exc:  # provider, JSON or validation trouble
+            status = getattr(exc, "status_code", None)
+            if structured and status == 400:
+                structured = False  # schema refused: retry as plain JSON
+                log.warning("structured output refused, retrying as plain JSON")
+                continue
+            log.warning("compiler fallback failed (attempt %d): %s: %s", attempt, type(exc).__name__, exc)
+            if not llm_fallback.is_retryable(exc):
+                return None
+            await asyncio.sleep(min(RETRY_PAUSE_S, max(0.0, deadline - loop.time())))
+    return None
+
+
+async def _compile_uncached(text: str, use_fallback: bool, deadline: float):
     grammar_error: Exception | None = None
     report = None
     try:
@@ -77,19 +154,18 @@ async def compile_rule_text(text: str, *, use_fallback: bool = True) -> tuple[Co
     except GrammarError as exc:
         grammar_error = exc
 
-    result = None
+    cacheable = True
     if report is not None and not report.uncertain:
         result = (report.condition, report.outcome, report.stop)
     else:
         fb = None
+        fallback_on = False
         if use_fallback:
             from . import llm_fallback
 
-            if llm_fallback.available():
-                try:
-                    fb = await llm_fallback.translate(text)
-                except Exception as exc:  # timeout, bad JSON, bad AST ...
-                    log.warning("compiler fallback failed: %s", exc)
+            fallback_on = llm_fallback.available()
+            if fallback_on:
+                fb = await _call_fallback(text, deadline, report.condition if report else None)
         if fb is not None:
             result = fb
         elif report is not None:
@@ -97,6 +173,7 @@ async def compile_rule_text(text: str, *, use_fallback: bool = True) -> tuple[Co
             # match; it reads as missing per RL §1.6 item 5.
             log.info("rule compiled with unmatched phrases %s", report.uncertain)
             result = (report.condition, report.outcome, report.stop)
+            cacheable = not fallback_on  # a later provider success may improve it
         else:
             raise CompilationError(str(grammar_error))
 
@@ -106,8 +183,34 @@ async def compile_rule_text(text: str, *, use_fallback: bool = True) -> tuple[Co
         validate_outcome(outcome)
     except AstError as exc:
         raise CompilationError(f"invalid rule: {exc}") from exc
-    _cache_put(text, result)
+    if cacheable:
+        _cache_put(text, result)
     return result
+
+
+def _retrieve(task: asyncio.Task) -> None:
+    if not task.cancelled():
+        task.exception()  # mark as retrieved: no "never retrieved" warnings
+
+
+async def compile_rule_text(
+    text: str, *, use_fallback: bool = True, deadline: float | None = None
+) -> tuple[Condition, Outcome, bool]:
+    """Compile one rule text.  ``deadline`` is an event-loop time."""
+    cached = _cache_get(text)
+    if cached is not None:
+        return cached
+    loop = asyncio.get_running_loop()
+    if deadline is None:
+        deadline = loop.time() + DEFAULT_BUDGET_S
+    key = (id(loop), use_fallback, _key(text))
+    task = _INFLIGHT.get(key)
+    if task is None or task.get_loop() is not loop:
+        task = loop.create_task(_compile_uncached(text, use_fallback, deadline))
+        _INFLIGHT[key] = task
+        task.add_done_callback(lambda t, k=key: (_INFLIGHT.pop(k, None) if _INFLIGHT.get(k) is t else None))
+        task.add_done_callback(_retrieve)
+    return await asyncio.shield(task)
 
 
 # ---------------------------------------------------------------- rulesets
@@ -145,7 +248,17 @@ def default_only(raw_ruleset: dict) -> CompiledRuleset:
     )
 
 
-async def compile_ruleset(raw_ruleset: dict, *, use_fallback: bool = True) -> CompiledRuleset:
+async def compile_ruleset(
+    raw_ruleset: dict, *, use_fallback: bool = True, budget_s: float | None = None
+) -> CompiledRuleset:
+    """Compile every enabled rule, or raise CompilationError and publish nothing.
+
+    ``budget_s``: seconds this compilation may take (T1 passes what the 8 s
+    request deadline still allows after sequencing waits).  Only the optional
+    model fallback can use it up; the grammar takes milliseconds.
+    """
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + (DEFAULT_BUDGET_S if budget_s is None else max(0.0, budget_s))
     if not isinstance(raw_ruleset, dict):
         raise CompilationError("ruleset is not an object")
     default = _default_outcome(raw_ruleset)
@@ -169,7 +282,7 @@ async def compile_ruleset(raw_ruleset: dict, *, use_fallback: bool = True) -> Co
     # Rules are independent: translate concurrently (matters only when the
     # optional fallback is used; the grammar itself is fast).
     results = await asyncio.gather(
-        *(compile_rule_text(r["text"], use_fallback=use_fallback) for r in enabled),
+        *(compile_rule_text(r["text"], use_fallback=use_fallback, deadline=deadline) for r in enabled),
         return_exceptions=True,
     )
     compiled: list[CompiledRule] = []
