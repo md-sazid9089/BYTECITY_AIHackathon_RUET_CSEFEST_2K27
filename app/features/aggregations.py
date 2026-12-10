@@ -1,25 +1,28 @@
 """Generic aggregator for the 49 historical features.
 
-A FeatureSpec is a pure data description of one feature; `run()` applies it
-to a FactContext. No I/O, no state. Time windows and strict-typed key
-matching follow the Night Watch rule-language semantics exactly.
+A FeatureSpec is a pure data description of one feature; `run()` applies
+it to a FactContext. No I/O. Timestamps follow Night Watch semantics
+(inclusive windows at exact seconds, strict-typed key equality).
+
+Performance: the first call for a given history tuple builds a bucket
+index (events grouped by type, each with its `ts` parsed once). Later
+calls on the same tuple reuse it, amortizing timestamp parsing across
+all 49 feature calls per event.
 """
 from __future__ import annotations
 
-from dataclasses import dataclass, field
+from collections import OrderedDict
+from dataclasses import dataclass
 from datetime import datetime
-from typing import Any, Callable, Iterable
+from typing import Any, Callable
 
 from app.contracts import FactContext
 
-# --- OUT type set reused across many features ---
 OUT_TYPES: frozenset[str] = frozenset({"TRANSFER", "MFS_CASHOUT", "CARD_TXN", "BILL_PAY"})
 
 
 # ---------- dotted-path lookup ----------
 def get_path(obj: Any, path: str) -> Any:
-    """Resolve a dotted path on a JSON-like dict. Missing or JSON-null => None.
-    Empty string "" is a present value and is returned as-is."""
     cur: Any = obj
     for part in path.split("."):
         if not isinstance(cur, dict):
@@ -32,20 +35,16 @@ def get_path(obj: Any, path: str) -> Any:
 
 # ---------- timestamp parsing ----------
 def parse_ts(ts: str) -> datetime:
-    """Parse 'YYYY-MM-DDTHH:MM:SS+06:00'. Python 3.11+ fromisoformat handles it."""
     return datetime.fromisoformat(ts)
 
 
 def ts_seconds(ts: str) -> int:
-    """Timestamp in whole seconds since epoch (tz-aware)."""
-    return int(parse_ts(ts).timestamp())
+    return int(datetime.fromisoformat(ts).timestamp())
 
 
 # ---------- strict typed equality (True != 1) ----------
 def strict_eq(a: Any, b: Any) -> bool:
-    if type(a) is not type(b):
-        return False
-    return a == b
+    return type(a) is type(b) and a == b
 
 
 # ---------- amount helpers (strict int, not bool) ----------
@@ -61,56 +60,114 @@ def _int_amount(e: dict[str, Any]) -> int | None:
 # ---------- Feature specification ----------
 @dataclass(frozen=True)
 class FeatureSpec:
-    agg: str                            # count | sum | max | distinct | latest | mins_since
-    types: frozenset[str]               # event.type values that may qualify
-    key: str                            # dotted path on both current and past events
-    window_min: int | None              # None => whole night (no time filter)
-    include_current: bool = False       # INC flag
-    field: str | None = None            # for distinct/latest: field whose value is taken
-    filter: Callable[[dict[str, Any]], bool] | None = None   # per-event predicate
+    agg: str
+    types: frozenset[str]
+    key: str
+    window_min: int | None
+    include_current: bool = False
+    field: str | None = None
+    filter: Callable[[dict[str, Any]], bool] | None = None
+
+
+# ---------- History index cache (LRU on tuple identity) ----------
+# { type_str -> [(ts_seconds, event), ...] }, each list preserves history order.
+HistoryIndex = dict[str, list[tuple[int, dict[str, Any]]]]
+
+_INDEX_CACHE: "OrderedDict[int, tuple[tuple, HistoryIndex]]" = OrderedDict()
+_MAX_CACHE = 64
+
+
+def _build_index(history: tuple[dict[str, Any], ...]) -> HistoryIndex:
+    buckets: HistoryIndex = {}
+    for e in history:
+        t = e.get("type")
+        ts_str = e.get("ts")
+        if not isinstance(t, str) or not isinstance(ts_str, str):
+            continue
+        try:
+            sec = int(datetime.fromisoformat(ts_str).timestamp())
+        except ValueError:
+            continue
+        lst = buckets.get(t)
+        if lst is None:
+            lst = []
+            buckets[t] = lst
+        lst.append((sec, e))
+    return buckets
+
+
+def _get_index(history: tuple[dict[str, Any], ...]) -> HistoryIndex:
+    if not history:
+        return {}
+    hid = id(history)
+    entry = _INDEX_CACHE.get(hid)
+    if entry is not None and entry[0] is history:
+        _INDEX_CACHE.move_to_end(hid)
+        return entry[1]
+    idx = _build_index(history)
+    _INDEX_CACHE[hid] = (history, idx)
+    _INDEX_CACHE.move_to_end(hid)
+    while len(_INDEX_CACHE) > _MAX_CACHE:
+        _INDEX_CACHE.popitem(last=False)
+    return idx
+
+
+def _clear_index_cache() -> None:
+    """Test hook."""
+    _INDEX_CACHE.clear()
 
 
 # ---------- Aggregator ----------
 def run(spec: FeatureSpec, ctx: FactContext) -> int | bool | str | None:
     cur = ctx.event
     cur_key = get_path(cur, spec.key)
-    # Missing current key => feature result is None (per spec).
     if cur_key is None:
         return None
 
     cur_type = cur.get("type")
-    cur_ts_sec = ts_seconds(cur["ts"]) if "ts" in cur else None
+    cur_ts_str = cur.get("ts")
+    cur_ts_sec: int | None
+    if isinstance(cur_ts_str, str):
+        try:
+            cur_ts_sec = int(datetime.fromisoformat(cur_ts_str).timestamp())
+        except ValueError:
+            cur_ts_sec = None
+    else:
+        cur_ts_sec = None
 
     cutoff: int | None = None
     if spec.window_min is not None and cur_ts_sec is not None:
         cutoff = cur_ts_sec - spec.window_min * 60
 
-    # Collect qualifying past events in history order.
-    qualifying: list[dict[str, Any]] = []
-    for past in ctx.history:
-        if past.get("type") not in spec.types:
-            continue
-        past_key = get_path(past, spec.key)
-        if past_key is None:
-            continue
-        if not strict_eq(past_key, cur_key):
-            continue
-        if cutoff is not None:
-            past_ts = past.get("ts")
-            if not isinstance(past_ts, str):
-                continue
-            pts = ts_seconds(past_ts)
-            if pts < cutoff or pts > cur_ts_sec:
-                continue
-        if spec.filter is not None and not spec.filter(past):
-            continue
-        qualifying.append(past)
+    idx = _get_index(ctx.history)
 
-    # INC: append current if it independently qualifies.
-    include_current_now = False
-    if spec.include_current and cur_type in spec.types:
-        if spec.filter is None or spec.filter(cur):
-            include_current_now = True
+    # Gather qualifying past events as (ts_sec, event) pairs, only visiting
+    # buckets whose type matches the spec. Strict typed key equality + window
+    # + per-spec filter.
+    cur_key_type = type(cur_key)
+    qualifying: list[tuple[int, dict[str, Any]]] = []
+    for t in spec.types:
+        bucket = idx.get(t)
+        if not bucket:
+            continue
+        for pts, past in bucket:
+            if cutoff is not None:
+                if pts < cutoff or pts > cur_ts_sec:  # type: ignore[operator]
+                    continue
+            past_key = get_path(past, spec.key)
+            if past_key is None:
+                continue
+            if type(past_key) is not cur_key_type or past_key != cur_key:
+                continue
+            if spec.filter is not None and not spec.filter(past):
+                continue
+            qualifying.append((pts, past))
+
+    include_current_now = (
+        spec.include_current
+        and cur_type in spec.types
+        and (spec.filter is None or spec.filter(cur))
+    )
 
     agg = spec.agg
     if agg == "count":
@@ -118,61 +175,66 @@ def run(spec: FeatureSpec, ctx: FactContext) -> int | bool | str | None:
 
     if agg == "sum":
         total = 0
-        for e in qualifying:
-            amt = _int_amount(e)
-            if amt is not None:
-                total += amt
+        for _, e in qualifying:
+            a = _int_amount(e)
+            if a is not None:
+                total += a
         if include_current_now:
-            amt = _int_amount(cur)
-            if amt is not None:
-                total += amt
+            a = _int_amount(cur)
+            if a is not None:
+                total += a
         return total
 
     if agg == "max":
         best: int | None = None
-        for e in qualifying:
-            amt = _int_amount(e)
-            if amt is None:
+        for _, e in qualifying:
+            a = _int_amount(e)
+            if a is None:
                 continue
-            if best is None or amt > best:
-                best = amt
+            if best is None or a > best:
+                best = a
         if include_current_now:
-            amt = _int_amount(cur)
-            if amt is not None and (best is None or amt > best):
-                best = amt
+            a = _int_amount(cur)
+            if a is not None and (best is None or a > best):
+                best = a
         return best
 
     if agg == "distinct":
         assert spec.field is not None, "distinct requires 'field'"
         seen: set[tuple[type, Any]] = set()
-        src: Iterable[dict[str, Any]] = qualifying
+        for _, e in qualifying:
+            v = get_path(e, spec.field)
+            if v is not None:
+                seen.add((type(v), v))
         if include_current_now:
-            src = list(qualifying) + [cur]
-        for e in src:
-            val = get_path(e, spec.field)
-            if val is None:
-                continue
-            seen.add((type(val), val))
+            v = get_path(cur, spec.field)
+            if v is not None:
+                seen.add((type(v), v))
         return len(seen)
 
     if agg == "latest":
         assert spec.field is not None, "latest requires 'field'"
-        # Latest qualifying by history order (current never participates;
-        # no 'latest' feature is INC in the registry).
         if not qualifying:
             return None
-        last = qualifying[-1]
-        if spec.field not in last:
+        # Latest by ts; ties fall to the later position in iteration (seq order
+        # within a single type's bucket is history order, which matches ts
+        # order in valid streams).
+        latest_pts, latest_event = qualifying[0]
+        for pts, e in qualifying[1:]:
+            if pts >= latest_pts:
+                latest_pts, latest_event = pts, e
+        if spec.field not in latest_event:
             return None
-        v = last[spec.field]
-        # JSON null => None; "" is present.
+        v = latest_event[spec.field]
         return v if v is not None else None
 
     if agg == "mins_since":
         if not qualifying:
             return None
-        last = qualifying[-1]
-        pts = ts_seconds(last["ts"])
-        return (cur_ts_sec - pts) // 60
+        latest_pts = qualifying[0][0]
+        for pts, _ in qualifying[1:]:
+            if pts > latest_pts:
+                latest_pts = pts
+        return (cur_ts_sec - latest_pts) // 60  # type: ignore[operator]
 
     raise ValueError(f"unknown aggregator: {agg}")
