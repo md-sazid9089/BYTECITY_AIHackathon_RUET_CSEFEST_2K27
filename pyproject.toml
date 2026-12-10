@@ -6,15 +6,19 @@ build-backend = "setuptools.build_meta"
 name = "night-watch"
 version = "0.1.0"
 requires-python = ">=3.12"
+# Kept identical to requirements.txt, which is what the host installs.
 dependencies = [
-    "fastapi==0.166.0",
-    "uvicorn==0.56.0",
+    "fastapi==0.121.2",
+    "uvicorn[standard]==0.38.0",
+    "httpx==0.28.1",
+    "openai==3.66.0",
 ]
 
 [project.optional-dependencies]
 test = [
     "httpx2==2.18.1",
-    "pytest==9.2.0",
+    "pytest==9.1.1",
+    "pytest-asyncio==1.4.0",
 ]
 
 [tool.setuptools.packages.find]
