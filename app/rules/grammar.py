@@ -334,3 +334,209 @@ def protect(s: str, store: Store) -> str:
     return s
 
 
+# ============================================================ 4. grouping parser
+
+_TOKEN_RE = re.compile(rf"{_PH}[a-z]+\d*{_PE}|[,;:]|\.(?=\s|$)|[^\s,;:]+(?:\.(?!\s|$)[^\s,;:]+)*")
+
+_NOT_PREFIX = (
+    ("it", "is", "not", "the", "case", "that"),
+    ("it's", "not", "the", "case", "that"),
+    ("it", "isn't", "the", "case", "that"),
+    ("it", "is", "not", "true", "that"),
+)
+_LIST_FILLERS = (
+    ("on", "top", "of", "both", "of", "those"),
+    ("on", "top", "of", "all", "of", "those"),
+    ("on", "top", "of", "those"),
+    ("on", "top", "of", "that"),
+    ("on", "top", "of", "both"),
+    ("in", "addition", "to", "that"),
+    ("in", "addition"),
+    ("additionally",),
+    ("also",),
+    ("as", "well", "as"),
+    ("besides", "that"),
+)
+_NUMBER_WORDS = {"two": 2, "three": 3, "four": 4, "five": 5, "six": 6, "seven": 7, "both": 2}
+
+_ALL_INTRO = re.compile(
+    r"^(?:all\s+(?:of\s+)?(?:these|the\s+following|the\s+next|this)|all\s+(?:two|three|four|five|six)|"
+    r"(?:the\s+)?(?:two|three|four|five|six|seven)\s+(?:things|conditions)|both\s+(?:of\s+)?(?:these|the\s+following)|every\s+one\s+of\s+(?:these|the\s+following)|each\s+of\s+(?:these|the\s+following))\b"
+)
+_ANY_INTRO = re.compile(
+    r"^(?:any\s+(?:one\s+)?(?:of\s+)?(?:these|the\s+following)|at\s+least\s+one\s+of\s+(?:these|the\s+following)|"
+    r"(?:just\s+)?one\s+of\s+(?:these|the\s+following)|either\s+of\s+(?:these|the\s+following)|any\s+(?:one\s+)?of\s+(?:two|three|four|five|six)|"
+    r"one\s+or\s+more\s+of\s+(?:these|the\s+following))\b"
+)
+
+
+class _Parser:
+    def __init__(self, tokens: list[str], ground):
+        self.t = tokens
+        self.i = 0
+        self.ground = ground
+
+    # -- token helpers
+    def peek(self, k: int = 0) -> str | None:
+        j = self.i + k
+        return self.t[j] if j < len(self.t) else None
+
+    def at(self, seq: tuple[str, ...]) -> bool:
+        return tuple(self.t[self.i : self.i + len(seq)]) == seq
+
+    def eat(self, seq: tuple[str, ...]) -> bool:
+        if self.at(seq):
+            self.i += len(seq)
+            return True
+        return False
+
+    def done(self) -> bool:
+        return self.i >= len(self.t)
+
+    def skip_fillers(self) -> None:
+        moved = True
+        while moved:
+            moved = False
+            for f in _LIST_FILLERS:
+                if self.eat(f):
+                    moved = True
+            if self.peek() in (",",) and moved:
+                self.i += 1
+
+    # -- grammar
+    def parse_all(self) -> Condition:
+        node = self.parse_seq(frozenset(), None)
+        while self.peek() in (".", ";"):
+            self.i += 1
+        if not self.done():
+            raise GrammarError(f"unparsed trailing words: {' '.join(self.t[self.i:])!r}")
+        return node
+
+    def parse_seq(self, terms: frozenset, forced: str | None, expect: int | None = None) -> Condition:
+        """Items joined by commas / and / or.  ``forced`` is 'all' or 'any'."""
+        items = [self.parse_item(terms | {",", "and", "or", ";", "."})]
+        conns: set[str] = set()
+        while not self.done() and self.peek() not in terms:
+            save = self.i
+            sep = None
+            if self.peek() in (",", ";"):
+                self.i += 1
+                sep = ","
+                if self.peek() in ("and", "or"):
+                    sep = self.t[self.i]
+                    self.i += 1
+            elif self.peek() in ("and", "or"):
+                sep = self.t[self.i]
+                self.i += 1
+            elif self.peek() == ".":
+                # sentence break inside a condition: treat as "and"
+                self.i += 1
+                if self.done() or self.peek() in terms:
+                    break
+                sep = "and"
+            if sep is None:
+                self.i = save
+                break
+            if sep in ("and", "or"):
+                conns.add(sep)
+            self.skip_fillers()
+            if self.done():
+                break
+            items.append(self.parse_item(terms | {",", "and", "or", ";", "."}))
+        if len(items) == 1:
+            if forced and expect not in (None, 1):
+                raise GrammarError("spoken list shorter than announced")
+            return AllOrSingle(items[0], forced)
+        if expect is not None and expect != len(items):
+            raise GrammarError(f"spoken list announced {expect} items, found {len(items)}")
+        if forced == "all":
+            if "or" in conns:
+                raise GrammarError("'or' inside an all-list")
+            return All(tuple(items))
+        if forced == "any":
+            if "and" in conns:
+                raise GrammarError("'and' inside an any-list")
+            return AnyOf(tuple(items))
+        if conns == {"or"}:
+            return AnyOf(tuple(items))
+        if conns <= {"and"}:
+            return All(tuple(items))
+        raise GrammarError("ambiguous mix of 'and' and 'or' without grouping words")
+
+    def parse_item(self, terms: frozenset) -> Condition:
+        self.skip_fillers()
+        tok = self.peek()
+        if tok is None:
+            raise GrammarError("condition ended unexpectedly")
+        if tok == f"{_PH}eall{_PE}":
+            self.i += 1
+            return All(())
+        if tok == f"{_PH}eany{_PE}":
+            self.i += 1
+            return AnyOf(())
+        for pre in _NOT_PREFIX:
+            if self.eat(pre):
+                return Not(self.parse_item(terms))
+        # Spoken list with an introduction ending in ':'
+        intro = self._list_intro()
+        if intro is not None:
+            kind, expect = intro
+            outer = frozenset(t for t in terms if t not in {",", "and", "or", "."})
+            return self.parse_seq(outer, kind, expect)
+        if tok == "both" and self.peek(1) not in ("of", "ends"):
+            self.i += 1
+            a = self.parse_item(frozenset(terms | {"and"}))
+            if not self.eat(("and",)):
+                raise GrammarError("'both' without 'and'")
+            self.skip_fillers()
+            b = self.parse_item(terms)
+            return All((a, b))
+        if tok == "either" and self.peek(1) not in ("of",):
+            self.i += 1
+            a = self.parse_item(frozenset(terms | {"or"}))
+            if not self.eat(("or",)):
+                raise GrammarError("'either' without 'or'")
+            b = self.parse_item(terms)
+            return AnyOf((a, b))
+        # Leaf: words up to the next terminator.
+        start = self.i
+        while not self.done() and self.peek() not in terms:
+            self.i += 1
+        if self.i == start:
+            raise GrammarError(f"empty condition near {tok!r}")
+        return self.ground(" ".join(self.t[start : self.i]))
+
+    def _list_intro(self) -> tuple[str, int | None] | None:
+        # find a ':' ahead within a short window; the words before it are the intro
+        for k in range(0, 14):
+            if self.peek(k) is None or self.peek(k) in (",", ";", "."):
+                return None
+            if self.peek(k) == ":":
+                words = " ".join(self.t[self.i : self.i + k])
+                kind = None
+                if _ANY_INTRO.search(words):
+                    kind = "any"
+                elif _ALL_INTRO.search(words) or re.search(r"\bcome\s+together\b|\ball\s+(?:hold|apply|are\s+true)\b", words):
+                    kind = "all"
+                if kind is None:
+                    return None
+                expect = None
+                for w in words.split():
+                    if w in _NUMBER_WORDS and w != "both":
+                        expect = _NUMBER_WORDS[w]
+                        break
+                if words.startswith("both"):
+                    expect = 2
+                self.i += k + 1
+                return kind, expect
+        return None
+
+
+def AllOrSingle(node: Condition, forced: str | None) -> Condition:
+    if forced == "all":
+        return All((node,))
+    if forced == "any":
+        return AnyOf((node,))
+    return node
+
+
