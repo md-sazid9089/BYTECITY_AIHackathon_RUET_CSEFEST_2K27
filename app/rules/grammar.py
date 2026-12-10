@@ -327,6 +327,11 @@ def protect(s: str, store: Store) -> str:
         " _inc_ ",
         s,
     )
+    s = re.sub(
+        r"\s*,?\s*\b(?:as\s+)?(?:counted\s+)?(?:on|by)\s+(?:a|the)\s+(?:dhaka\s+calendar|calendar\s+in\s+dhaka|clock\s+in\s+dhaka|dhaka\s+clock)\b\s*,?",
+        " in_dhaka ",
+        s,
+    )
     s = re.sub(r"\s*,?\s*\b(?:with\s+)?both\s+ends\s+(?:of\s+the\s+window\s+)?included\b\s*,?", " ", s)
     s = _TYPE_LIST_RE.sub(lambda m: store.add("t", frozenset(types_in(m.group(0)))), s)
     s = _VERB_LIST_RE.sub(lambda m: store.add("t", frozenset(_verb_types(m.group(0)))), s)
