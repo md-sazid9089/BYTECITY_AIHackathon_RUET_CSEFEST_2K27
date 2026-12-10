@@ -85,3 +85,32 @@ def test_contains_any_does_not_casefold():
 
 def test_unknown_operator_is_false_not_error():
     assert op("matches_regex", "a", "a") is False
+
+
+# The hardening brief's mandatory truth table, verbatim.
+M = object()  # a missing fact
+BRIEF = [
+    ("eq", True, 1, False), ("neq", True, 1, False), ("eq", False, 0, False), ("eq", 7000, "7000", False),
+    ("neq", 7000, "7000", False), ("eq", "Dhaka", "dhaka", False), ("eq", "Cash", " Cash", False),
+    ("gte", True, 1, False), ("gte", 50000, 50000, True), ("gt", 50000, 50000, False), ("lte", 60, 60, True),
+    ("lt", 60, 60, False), ("in", True, [1], False), ("not_in", True, [1], True), ("in", 1, [True, 1], True),
+    ("in", 1, [], False), ("not_in", 1, [], True), ("neq", M, 100, False), ("not_in", M, [], False),
+    ("is_missing", None, None, True), ("is_missing", "", None, False),
+]
+
+
+@pytest.mark.parametrize("op,fact,value,expected", BRIEF)
+def test_brief_truth_table(op, fact, value, expected):
+    from app.rules.ast import Leaf, Not
+    from app.rules.evaluator import eval_condition
+
+    facts = {} if fact is M else {"f.x": fact}
+    v = tuple(value) if isinstance(value, list) else value
+    assert eval_condition(Leaf("f.x", op, v), facts.get) is expected
+
+
+def test_brief_not_of_missing_is_true():
+    from app.rules.ast import Leaf, Not
+    from app.rules.evaluator import eval_condition
+
+    assert eval_condition(Not(Leaf("f.x", "eq", 100)), {}.get) is True
