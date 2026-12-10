@@ -887,7 +887,7 @@ def _match_feature(s: str, store: Store, window: int | None, inc: bool | None) -
 # Patterns for built-ins and event fields, most specific first.
 # Each entry: (fact, regex, kind) where kind is the value type.
 _SUBJECTS: tuple[tuple[str, str, str], ...] = (
-    ("counterparty.mins_since_beneficiary_add", r"\bbeneficiar|\b(?:added|saved)\s+(?:this|the|that)\s+payee\b|\bsaved\s+(?:as\s+)?a\s+payee\b", "int"),
+    ("counterparty.mins_since_beneficiary_add", r"^(?=.*\bminutes?\b).*?(?:\bbeneficiar|\b(?:added|saved)\s+(?:this|the|that)\s+payee\b|\bsaved\s+(?:as\s+)?a\s+payee\b)", "int"),
     ("counterparty.confirmed_fraud", r"\bconfirmed\b.*\bfraud|\bfraud\w*\b.*\bconfirmed\b", "bool"),
     ("counterparty.first_seen_days", r"\bdays?\b.*\bfirst\s+(?:paid|seen|sent)|\bfirst\s+(?:paid|seen|sent).*\bdays?\b", "int"),
     ("event.counterparty.first_seen", r"\bdate\b.*\bfirst\s+(?:paid|seen)|\bfirst[\s_-]seen\s+date\b|\bfirst[\s_-]seen\b", "str"),
