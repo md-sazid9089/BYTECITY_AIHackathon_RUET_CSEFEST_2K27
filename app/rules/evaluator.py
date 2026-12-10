@@ -126,3 +126,33 @@ def collect_fact_dependencies(rules: Iterable[CompiledRule]) -> tuple[str, ...]:
     return tuple(seen)
 
 
+# ------------------------------------------------------------------ explanation
+
+
+def _fmt(v: Any) -> str:
+    if v is None:
+        return "null"
+    if isinstance(v, bool):
+        return "true" if v else "false"
+    if isinstance(v, str):
+        return '"' + v.replace('"', '\\"') + '"'
+    return str(v)
+
+
+def explain(result: RuleResult, final_decision: str | None = None, final_reasons: list[str] | None = None) -> str:
+    """Deterministic human-readable explanation of a rule-engine result.
+
+    T1 may pass the final decision/reasons when the pipeline changed them
+    (e.g. HOLD_CAPACITY_EXCEEDED).  Not scored, but must be faithful.
+    """
+    decision = final_decision or result.decision
+    reasons = final_reasons or result.reason_codes
+    if result.matched_rules:
+        head = f"{decision} by {', '.join(result.matched_rules)} ({', '.join(reasons)})"
+    else:
+        head = f"{decision} by default ({', '.join(reasons)}); no rule matched"
+    if final_decision and final_decision != result.decision:
+        head += f"; rules said {result.decision}"
+    if result.facts:
+        head += "; facts: " + ", ".join(f"{k}={_fmt(v)}" for k, v in result.facts.items())
+    return head + "."
