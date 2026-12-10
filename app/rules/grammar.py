@@ -712,3 +712,414 @@ def enum_value(fact: str, raw: str) -> str | None:
     return None
 
 
+# -------- subject detection
+
+_KEY_CUES = (
+    ("card", r"\b(?:same|this|that|the)\s+card\b|\bcard\s+used\b|\bon\s+(?:this|the\s+same)\s+card\b"),
+    ("device", r"\b(?:same|this|that|the)\s+device\b|\bdevice\s+used\b"),
+    ("payee", r"\b(?:same|this|that|the)\s+payee(?:'s)?(?:\s+account)?\b|\bpayee\s+account\b|\b(?:to|into)\s+(?:this|that|the\s+same)\s+payee\b|\breceiving\s+account\b"),
+    ("account", r"\b(?:same|this|that|the|their|its)\s+(?:source\s+|sending\s+|customer's\s+)?account\b|\baccount\s+has\b|\bfrom\s+(?:the|this)\s+account\b"),
+    ("customer", r"\b(?:same|this|that|the)\s+customer\b|\bcustomer\s+has\b|\bthey\b|\btheir\b|\bcustomer's\b|\bthis\s+person\b"),
+)
+
+
+def _key_of(s: str) -> str | None:
+    for key, pat in _KEY_CUES:
+        if re.search(pat, s):
+            return key
+    return None
+
+
+def _agg_of(s: str) -> str | None:
+    if re.search(r"\b(?:different|distinct|separate|unique)\b", s):
+        return "distinct"
+    if re.search(r"\b(?:largest|biggest|highest|maximum|max|single\s+largest|top)\b", s):
+        return "max"
+    if re.search(r"\b(?:minutes?\s+(?:since|have\s+passed|had\s+passed|ago|elapsed|after)|how\s+long\s+ago|since\s+the\s+(?:latest|last|most\s+recent))\b", s):
+        return "since"
+    if re.search(r"\b(?:total|sum|summed|added\s+up|combined|altogether|in\s+all|together\s+(?:came|add))\b", s):
+        return "sum"
+    if re.search(r"\b(?:memo|note|method|new\s+device)\b", s) and re.search(r"\b(?:latest|last|most\s+recent|previous)\b", s):
+        return "latest"
+    if re.search(r"\b(?:number\s+of|how\s+many|times|count)\b", s):
+        return "count"
+    return None
+
+
+def _types_for_feature(s: str, store: Store) -> frozenset | None:
+    types: set[str] = set()
+    for m in re.finditer(_PH + r"t(\d+)" + _PE, s):
+        types |= store.typelists[int(m.group(1))]
+    if re.search(r"\boutgoing\s+(?:payments?|transactions?)\b|\bpayments?\s+out\b|\bmoney-?\s*out\b", s):
+        types |= OUT_TYPES
+    plain = re.sub(_PH + r"[a-z]\d+" + _PE, " ", s)
+    plain = re.sub(r"\boutgoing\s+(?:payments?|transactions?)\b", " ", plain)
+    # verbs that imply an event type
+    if re.search(r"\blog(?:ged)?\s*-?\s*in\b|\blog-?ins?\b|\blogins?\b", plain):
+        types.add("LOGIN")
+    if re.search(r"\bsim\b", plain):
+        types.add("SIM_SWAP")
+    if re.search(r"\bpassword\b|\breset\b", plain):
+        types.add("PASSWORD_RESET")
+    if re.search(r"\bdevice\s+change|\bchanged\s+(?:their\s+|the\s+)?device|\bmoved\s+(?:the\s+account\s+)?to\s+a\s+new\s+device|\bswitched\s+devices?\b", plain):
+        types.add("DEVICE_CHANGE")
+    if re.search(r"\bcash(?:ed)?[\s-]*outs?\b", plain):
+        types.add("MFS_CASHOUT")
+    if re.search(r"\bcard\s+(?:payments?|transactions?|purchases?|charges?)\b|\bpaid\s+by\s+card\b", plain):
+        types.add("CARD_TXN")
+    if re.search(r"\bbill\s+payments?\b|\bbills?\b", plain):
+        types.add("BILL_PAY")
+    if re.search(r"\btransfers?\b|\btransferred\b", plain):
+        types.add("TRANSFER")
+    return frozenset(types) if types else None
+
+
+def _filter_of(s: str, types: frozenset | None) -> str | None:
+    if re.search(r"\bfail(?:ed|ing|ure|ures|s)?\b|\bunsuccessful\b|\bdid\s*n[o']t\s+work\b|\bwrong\s+password\b", s):
+        return "failed"
+    if re.search(r"\bsuccessful(?:ly)?\b|\bsucceeded\b|\bworked\b", s):
+        return "success"
+    if "_big_" in s:
+        return "big10000"
+    if "_small_" in s:
+        return "small100"
+    if re.search(r"\bnever\s+paid\b|\bnew\s+payees?\b|\bfirst[-\s]time\s+payees?\b|\bnot\s+paid\s+before\b|\bfirst[\s_-]seen\b", s):
+        return "newpayee"
+    return None
+
+
+def _field_of(s: str, agg: str) -> str | None:
+    if agg == "distinct":
+        m = re.search(r"\b(?:different|distinct|separate|unique)\s+((?:[a-z'-]+\s+){0,2}[a-z'-]+)", s)
+        if m:
+            # the counted noun is the first recognisable word after "different"
+            for w in m.group(1).split():
+                if re.fullmatch(r"agents?", w):
+                    return "agent"
+                if re.fullmatch(r"devices?|phones?", w):
+                    return "device"
+                if re.fullmatch(r"customers?|people|persons?|users?", w):
+                    return "customer"
+                if re.fullmatch(r"send(?:ing|er)s?|accounts?|payers?|sources?", w):
+                    return "sender"
+        if re.search(r"\bagents?\b", s):
+            return "agent"
+        if re.search(r"\b(?:send(?:ing|er)s?|sent\s+from|source\s+accounts?|accounts?)\b", s):
+            return "sender"
+        if re.search(r"\b(?:customers?|people|persons?|users?)\b", s):
+            return "customer"
+        if re.search(r"\bdevices?\b", s):
+            return "device"
+    if agg == "latest":
+        if re.search(r"\bnew\s+device\b", s):
+            return "new_device"
+        if re.search(r"\bmemo|note\b", s):
+            return "memo"
+        if re.search(r"\bmethod\b", s):
+            return "method"
+    return None
+
+
+def _match_feature(s: str, store: Store, window: int | None, inc: bool | None) -> tuple[str | None, bool]:
+    """Return (feature_name_or_unknown, confident). None if no feature cue."""
+    agg = _agg_of(s)
+    types = _types_for_feature(s, store)
+    if agg is None and window is not None and types:
+        agg = "count"  # "made 2 or more transfers in the 30 minutes before"
+    if agg is None and types and re.search(r"\b(?:sent|made|had|did|tried|attempted|failed)\b", s) and window is not None:
+        agg = "count"
+    if agg is None:
+        return None, True
+    if agg in ("since", "latest") and types is None:
+        return None, True
+    if agg == "count" and types is None and window is None:
+        return None, True
+    key = _key_of(s)
+    filt = _filter_of(s, types)
+    fld = _field_of(s, agg)
+
+    def ok(f: FeatureSpec, use_inc: bool, use_key: bool, use_types: bool) -> bool:
+        if f.agg != agg or f.window != window:
+            return False
+        if use_types and types is not None and f.types != types:
+            return False
+        if (f.filter or None) != filt:
+            return False
+        if use_key and key is not None and f.key != key:
+            return False
+        if fld is not None and f.field is not None and f.field != fld:
+            return False
+        if use_inc and inc is not None and f.inc != inc:
+            return False
+        if use_inc and inc is None and f.inc:
+            return False  # default reading: "before this one" = current excluded
+        return True
+
+    for use_inc, use_key, use_types in (
+        (True, True, True),
+        (False, True, True),
+        (True, False, True),
+        (False, False, True),
+    ):
+        hits = [f for f in FEATURES if ok(f, use_inc, use_key, use_types)]
+        if len(hits) == 1:
+            confident = use_inc and use_key
+            return hits[0].name, confident
+        if len(hits) > 1:
+            if not use_inc:
+                # several features differ only by current inclusion and the
+                # text did not say: prefer the excluding one if unique
+                exc = [h for h in hits if not h.inc]
+                if len(exc) == 1:
+                    return exc[0].name, False
+            raise GrammarError(f"ambiguous feature: {[h.name for h in hits]}")
+    # Feature-shaped phrase with no table entry (e.g. an undefined window):
+    # RL §1.6 item 5 -- it reads a missing fact.
+    desc = f"{agg}:{'/'.join(sorted(types or []))}:{key}:{window}:{filt}"
+    return UNKNOWN_PREFIX + desc, False
+
+
+# Patterns for built-ins and event fields, most specific first.
+# Each entry: (fact, regex, kind) where kind is the value type.
+_SUBJECTS: tuple[tuple[str, str, str], ...] = (
+    ("counterparty.mins_since_beneficiary_add", r"\bbeneficiar|\b(?:added|saved)\s+(?:this|the|that)\s+payee\b|\bsaved\s+(?:as\s+)?a\s+payee\b", "int"),
+    ("counterparty.confirmed_fraud", r"\bconfirmed\b.*\bfraud|\bfraud\w*\b.*\bconfirmed\b", "bool"),
+    ("counterparty.first_seen_days", r"\bdays?\b.*\bfirst\s+(?:paid|seen|sent)|\bfirst\s+(?:paid|seen|sent).*\bdays?\b", "int"),
+    ("event.counterparty.first_seen", r"\bdate\b.*\bfirst\s+(?:paid|seen)|\bfirst[\s_-]seen\s+date\b|\bfirst[\s_-]seen\b", "str"),
+    ("counterparty.is_new", r"\bnever\s+(?:paid|sent\s+(?:money\s+)?to)\b|\bnew\s+payee\b|\bpayee\s+(?:is|was)\s+new\b|\bfirst\s+time\s+(?:paying|they\s+pay|sending)\b|\b(?:has|have|had)\s+(?:already\s+)?paid\s+before\b|\bpaid\s+(?:this\s+payee\s+)?before\b|\bpayee\s+is\s+new\b|\bwhether\s+the\s+payee\s+is\s+new\b", "bool"),
+    ("txn.amount_pct_of_monthly_avg", r"\bper\s*cent|\bpercent|%|\bpercentage\b", "int"),
+    ("txn.hour", r"\bhour\b|\bo'clock\b|\bclock\b", "int"),
+    ("account.balance", r"\bbalance\b|\bcould\s+still\s+spend\b|\bavailable\s+to\s+spend\b|\bspendable\b", "int"),
+    ("event.customer.avg_monthly_out", r"\baverage\s+monthly\b|\bmonthly\s+average\b|\bmonthly\s+outgoing\b|\bspends?\s+per\s+month\b", "int"),
+    ("event.customer.account_age_days", r"\baccount\s+(?:was\s+)?opened\b|\baccount\s+age\b|\baccount\s+is\s+.*\bdays?\s+old\b|\bopened\b.*\bdays?\b|\bdays?\b.*\bopened\b|\bage\s+of\s+the\s+account\b", "int"),
+    ("event.customer.last_active_days", r"\blast\s+active\b|\binactive\b|\bdormant\s+for\b|\bsince\s+.*\blast\s+(?:used|active)\b", "int"),
+    ("event.beneficiary.account_id", r"\b(?:beneficiary|saved\s+payee)(?:'s)?\s+account\b|\baccount\s+(?:saved|added)\s+as\s+(?:a\s+)?payee\b", "str"),
+    ("event.beneficiary.bank", r"\b(?:beneficiary|saved\s+payee)(?:'s)?\s+bank\b", "str"),
+    ("event.beneficiary.name", r"\b(?:beneficiary|saved\s+payee)(?:'s)?\s+name\b", "str"),
+    ("event.counterparty.bank", r"\bpayee(?:'s)?\s+bank\b|\bbank\s+of\s+the\s+payee\b|\breceiving\s+bank\b|\bbank\s+(?:it|the\s+money)\s+(?:is|was|goes)\s+(?:sent\s+)?to\b", "str"),
+    ("event.counterparty.name", r"\bpayee(?:'s)?\s+name\b|\bname\s+of\s+the\s+payee\b|\bpayee\s+is\s+called\b", "str"),
+    ("event.counterparty.account_id", r"\bpayee(?:'s)?\s+account\b|\baccount\s+(?:of\s+the\s+payee|being\s+paid|it\s+goes\s+to)\b|\bpayee\b", "str"),
+    ("event.merchant.category", r"\bmerchant(?:'s)?\s+category\b|\bwhat\s+the\s+merchant\s+sells\b|\bcategory\s+of\s+the\s+merchant\b|\bkind\s+of\s+merchant\b|\bmerchant\s+sells\b", "str"),
+    ("event.merchant.country", r"\bmerchant(?:'s)?\s+country\b|\bcountry\s+of\s+the\s+merchant\b|\bmerchant\s+is\s+(?:based|located)\b", "str"),
+    ("event.merchant.id", r"\bmerchant\b", "str"),
+    ("event.biller_category", r"\bbill(?:er)?\s+category\b|\bkind\s+of\s+bill\b|\bbill\s+(?:type|kind)\b|\bwhat\s+(?:kind\s+of\s+)?bill\b|\bbiller\b|\bcategory\s+of\s+(?:the\s+)?bill\b", "str"),
+    ("event.source_country", r"\bcountry\b.*\bremittance\b|\bremittance\b.*\bcountry\b|\bsource\s+country\b|\bcame\s+from\b.*\bcountry\b|\bcountry\s+(?:it|the\s+money)\s+came\s+from\b", "str"),
+    ("event.source", r"\bwho\s+paid\s+the\s+salary\b|\bsalary\s+(?:source|payer)\b|\bsource\s+of\s+the\s+salary\b|\bemployer\b|\bsource\b", "str"),
+    ("event.method", r"\breset\s+method\b|\bmethod\b|\bhow\s+the\s+password\s+was\s+reset\b", "str"),
+    ("event.agent_id", r"\bagent\b", "str"),
+    ("event.entry_mode", r"\bentry\s+mode\b|\bhow\s+the\s+card\s+was\s+used\b|\bonline\b|\bpoint\s+of\s+sale\b|\bin\s+person\b", "enum"),
+    ("event.card_id", r"\bcard\b", "str"),
+    ("event.old_device_id", r"\b(?:old|previous|former)\s+device\b|\bdevice\s+before\s+the\s+change\b", "str"),
+    ("event.new_device_id", r"\bnew\s+device\b|\bdevice\s+after\s+the\s+change\b", "str"),
+    ("event.customer.segment", r"\bsegment\b|\bstudents?\b|\bsalaried\b|\bbusiness\s+customers?\b|\belderly\b|\bexpat\b|\bgeneral\s+customers?\b", "enum"),
+    ("event.customer.age_band", r"\bage\s+band\b|\baged\b|\bage\s+group\b|\bage\b", "enum"),
+    ("event.customer.home_geo", r"\bhome\s+(?:city|district|area|town|geo|location|place)\b|\busual\s+(?:city|district|area)\b", "str"),
+    ("event.rail", r"\brail\b|\brtgs\b|\bnpsb\b|\bbeftn\b|\binternal\s+(?:transfer|one|payment)\b|\bsent\s+internally\b|\btransfer\s+is\s+internal\b|\bwithin\s+the\s+bank\b", "enum"),
+    ("event.memo", r"\bmemo\b|\bnote\b|\bmessage\b|\bdescription\b", "str"),
+    ("event.success", r"\blog(?:-|\s)?in\b.*\b(?:worked|succeeded|successful|failed|success)\b|\bsuccess\b", "bool"),
+    ("event.verdict", r"\bverdict\b", "enum"),
+    ("event.ref_seq", r"\bref(?:erence)?[\s_-]?seq\b|\bsequence\s+number\b|\brefers?\s+to\b", "int"),
+    ("event.device_id", r"\bdevice\b", "str"),
+    ("event.geo", r"\bwhere\b|\bplace\b|\blocation\b|\bcity\b|\bdistrict\b|\bgeo\b|\bmade\s+from\b|\bmade\s+in\b", "str"),
+    ("event.type", r"\bevent\s+type\b|\btype\s+of\s+(?:the\s+)?event\b|\bkind\s+of\s+event\b", "enum"),
+    ("event.customer.id", r"\bcustomer(?:'s)?\s+id\b|\bcustomer\s+is\s+" + _PH, "str"),
+    ("event.account_id", r"\baccount(?:'s)?\s+id\b|\baccount\s+is\s+" + _PH + r"|\bown\s+account\b", "str"),
+    ("event.amount", r"\bamount\b|\btaka\b|\bsum\s+of\s+money\b|\bhow\s+much\b|\bvalue\s+of\s+the\b", "int"),
+)
+
+_GEO_HOME_RE = re.compile(
+    r"\b(?:in|from|at|is)\s+(?:the\s+)?(?:customer's|their|his|her)\s+(?:own\s+)?(?:home|usual)\s+(?:city|district|area|town|place|geo|location)\b"
+    r"|\bhome\s+(?:city|district|area|geo|location)\s+(?:is\s+)?(?:exactly\s+)?(?:the\s+same\s+as|equal\s+to|matches)\b"
+    r"|\b(?:where|place|location|geo|city)\b.*\b(?:same\s+as|exactly|matches|equal\s+to)\b.*\bhome\b"
+    r"|\bat\s+home\b|\baway\s+from\s+(?:the\s+customer's\s+|their\s+)?home\b|\boutside\s+(?:the\s+customer's\s+|their\s+)?home\b"
+    r"|\bgeo\s+is\s+home\b|\bwhether\s+.*\bhome\b"
+)
+
+
+def _event_type_leaf(s: str) -> Leaf | None:
+    """'it's a card payment' / 'the event is a transfer' -> event.type eq."""
+    m = re.fullmatch(
+        rf"(?:it|this|the\s+(?:event|payment|transaction))\s*(?:'s|is|was)\s+(?P<neg>not\s+)?(?:an?\s+)?(?P<t>{_TYPE_ALT})",
+        s,
+    )
+    if m:
+        t = types_in(m.group("t"))
+        if len(t) == 1:
+            if m.group("neg"):
+                return None  # convention never says this; let it fail loudly
+            return Leaf("event.type", "eq", t[0])
+    return None
+
+
+def make_grounder(store: Store, uncertain: list[str]):
+    def ground(leaf_text: str) -> Condition:
+        s = " " + store.expand_parens(leaf_text) + " "
+        s = re.sub(r"\s+", " ", s).strip()
+        s = re.sub(r"^(?:that|whether)\s+", "", s)
+        s = s.replace("’", "'")
+        et = _event_type_leaf(s)
+        if et:
+            return et
+
+        # window & current-inclusion phrases
+        window = None
+        inc: bool | None = None
+        wm = list(_WINDOW_RE.finditer(s))
+        if wm:
+            window = int(wm[-1].group("w"))
+            if "including" in (wm[-1].group("tail") or ""):
+                inc = True
+            s_now = s[: wm[-1].start()] + " " + s[wm[-1].end() :]
+        else:
+            s_now = s
+        if "_inc_" in s_now or _INC_RE.search(s_now):
+            s_now = s_now.replace("_inc_", " ")
+            inc = True
+            s_now = _INC_RE.sub(" ", s_now)
+        elif _EXC_RE.search(s_now):
+            inc = False
+            s_now = _EXC_RE.sub(" ", s_now)
+        # fixed feature filters that look like thresholds
+        s_now = _FILTER_BIG.sub(" _big_ ", s_now)
+        s_now = _FILTER_SMALL.sub(" _small_ ", s_now)
+        s_now = re.sub(r"\s+", " ", s_now).strip()
+
+        # enum-valued subjects whose values look like numbers ("aged 60 or more")
+        if re.search(r"\baged?\b|\bage\s+band\b|\bage\s+group\b", s_now) and not re.search(r"\baccount\b", s_now):
+            return _enum_leaf("event.customer.age_band", s_now, store)
+
+        cmp = _find_comparator(s_now)
+        subject = s_now
+        if cmp is not None:
+            subject = (s_now[: cmp.span[0]] + " " + s_now[cmp.span[1] :]).strip()
+
+        # 1) features (history aggregates)
+        feat, confident = _match_feature(s_now, store, window, inc)
+        if feat is None and cmp is not None and cmp.since:
+            # "the customer's latest SIM swap was 60 minutes ago or less"
+            feat, confident = _match_since(s_now, store)
+        if feat is not None:
+            if cmp is None:
+                raise GrammarError(f"no comparison in {leaf_text!r}")
+            if not confident:
+                uncertain.append(leaf_text)
+            return _leaf_from_cmp(feat, cmp, store, "int" if not feat.startswith("f.last") and feat != "f.new_device" else "str")
+        if window is not None:
+            # a window was named but nothing in the table fits
+            uncertain.append(leaf_text)
+            if cmp is None:
+                raise GrammarError(f"no comparison in {leaf_text!r}")
+            return _leaf_from_cmp(UNKNOWN_PREFIX + "window", cmp, store, "int")
+
+        # 2) geo_is_home proposition
+        if _GEO_HOME_RE.search(subject) and not (cmp and cmp.raw and _PH + "q" in (cmp.raw or "")):
+            if cmp is not None and cmp.op in ("eq", "neq") and cmp.raw and cmp.raw.strip() in ("true", "false"):
+                return _leaf_from_cmp("txn.geo_is_home", cmp, store, "bool")
+            if cmp is not None and cmp.op == "is_missing":
+                return Leaf("txn.geo_is_home", "is_missing", None)
+            neg = bool(re.search(r"\bnot\b|\baway\b|\boutside\b|\bisn't\b|\bwasn't\b|\bother\s+than\b", subject))
+            return Leaf("txn.geo_is_home", "eq", not neg)
+
+        # 3) built-ins and event fields
+        for fact, pat, kind in _SUBJECTS:
+            if re.search(pat, s_now):
+                if fact == "event.amount" and _agg_of(s_now) in ("sum", "max"):
+                    continue
+                return _ground_fact(fact, kind, cmp, s_now, subject, store, uncertain, leaf_text)
+        # 4) something the table does not define (risk score, ...)
+        if cmp is None:
+            raise GrammarError(f"cannot understand condition {leaf_text!r}")
+        uncertain.append(leaf_text)
+        return _leaf_from_cmp(UNKNOWN_PREFIX + re.sub(r"[^a-z0-9]+", "_", subject)[:40], cmp, store, "any")
+
+    return ground
+
+
+def _match_since(s: str, store: Store) -> tuple[str | None, bool]:
+    types = _types_for_feature(s, store)
+    if not types:
+        return None, True
+    filt = _filter_of(s, types)
+    key = _key_of(s)
+    hits = [f for f in FEATURES if f.agg == "since" and f.types == types and (f.filter or None) == filt]
+    if key:
+        keyed = [f for f in hits if f.key == key]
+        if keyed:
+            hits = keyed
+    if len(hits) == 1:
+        return hits[0].name, True
+    if not hits:
+        return UNKNOWN_PREFIX + "since", False
+    raise GrammarError(f"ambiguous minutes-since feature {[h.name for h in hits]}")
+
+
+def _enum_leaf(fact: str, s: str, store: Store) -> Leaf:
+    m = re.search(_PH + r"l(\d+)" + _PE, s)
+    if m:
+        items = store.valuelists[int(m.group(1))]
+        neg = bool(re.search(r"\bnone\s+of\b|\bnot\s+one\s+of\b", s))
+        return Leaf(fact, "not_in" if neg else "in", tuple(_parse_scalar(i, store, fact) for i in items))
+    if re.search(r"missing_or_null", s):
+        return Leaf(fact, "is_missing", None)
+    neg = bool(re.search(r"\bnot\b|n't\b|\bsomething\s+other\s+than\b|\bother\s+than\b", s))
+    # strip the subject words, keep the value phrase
+    tail = re.sub(
+        r"^.*?\b(?:is\s+not\s+equal\s+to|is\s+something\s+other\s+than|does\s+not\s+equal|is\s+equal\s+to|equals|is\s+exactly|is|are|was|aged)\s+",
+        "",
+        s,
+    )
+    for cand in (tail, s):
+        cand = cand.strip()
+        v = None
+        try:
+            v = _parse_scalar(cand, store, fact)
+        except GrammarError:
+            # search for an enum phrase inside
+            for pat, val in _ENUM_PARAPHRASE.get(fact, ()):
+                if re.search(rf"\b(?:{pat})(?:\b|$)", cand):
+                    v = val
+                    break
+        if v is not None or cand in ("null",):
+            return Leaf(fact, "neq" if neg else "eq", v)
+    raise GrammarError(f"cannot read enum value in {s!r}")
+
+
+def _ground_fact(fact, kind, cmp, s_now, subject, store, uncertain, leaf_text) -> Condition:
+    if kind == "enum" and (cmp is None or cmp.op in ("eq", "neq") or cmp.lst is not None):
+        if cmp is None or cmp.op in ("in", "not_in") or (cmp.raw and enum_value(fact, cmp.raw.strip().rstrip(".")) is None and not re.search(_PH + "q|\\btrue\\b|\\bfalse\\b|\\bnull\\b|\\d", cmp.raw or "")):
+            return _enum_leaf(fact, s_now, store)
+    if kind == "bool" and (cmp is None or (cmp.op == "eq" and cmp.raw is None)):
+        return Leaf(fact, "eq", _bool_proposition(fact, s_now))
+    if cmp is None:
+        # "sent by RTGS" handled above; a bare string fact with no comparator
+        raise GrammarError(f"no comparison for {fact} in {leaf_text!r}")
+    return _leaf_from_cmp(fact, cmp, store, kind)
+
+
+def _bool_proposition(fact: str, s: str) -> bool:
+    if fact == "counterparty.is_new":
+        if re.search(r"\bnever\b|\bnew\b|\bfirst\s+time\b|\bnot\s+(?:paid|sent)\b", s):
+            return not bool(re.search(r"\bnot\s+new\b|\bisn't\s+new\b", s))
+        return False  # "a payee they have paid before"
+    if fact == "event.success":
+        return not bool(re.search(r"\bfail|\bdid\s*n[o']t\s+work|\bunsuccessful\b", s))
+    if fact == "counterparty.confirmed_fraud":
+        return not bool(re.search(r"\bnot\b|\bnever\b|\bisn't\b|\bhasn't\b", s))
+    raise GrammarError(f"cannot read a yes/no statement for {fact}")
+
+
+def _leaf_from_cmp(fact: str, cmp: _Cmp, store: Store, kind: str) -> Leaf:
+    if cmp.op == "is_missing":
+        return Leaf(fact, "is_missing", None)
+    if cmp.op in ("in", "not_in", "contains_any"):
+        items = store.valuelists[cmp.lst]
+        vals = tuple(_parse_scalar(i, store, fact) for i in items)
+        if cmp.op == "contains_any":
+            vals = tuple(v for v in vals)  # non-strings stay; they never match
+        return Leaf(fact, cmp.op, vals)
+    if cmp.op in ("gt", "gte", "lt", "lte"):
+        return Leaf(fact, cmp.op, cmp.num)
+    # eq / neq
+    return Leaf(fact, cmp.op, _parse_scalar(cmp.raw or "", store, fact))
+
+
