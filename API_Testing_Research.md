@@ -2,6 +2,8 @@
 # BYTE CITY AI HACKATHON
 # MISSION 01 — MASTER COMPETITION PLAYBOOK
 
+> Historical QA research. For submission timing and the verification procedure for this checkout, use the [deployment guide](docs/DEPLOY_NOTES.md) and [local verification](docs/INTEGRATION_AUDIT.md). See the [Problem Statement](Night_Watch_Problem_Statement.pdf) for the released Mission 01 requirements.
+
 **Event:** RUET CSE Fest 2K27  
 **Round:** Mission 01 — Online Preliminary  
 **Competition date:** December 10, 2026  

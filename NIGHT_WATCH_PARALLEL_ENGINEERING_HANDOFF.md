@@ -1,5 +1,7 @@
 # NIGHT WATCH — Parallel Engineering Handoff
 
+> Historical engineering plan. For the integrated service and submission instructions, start with the [README](README.md), [integration notes](docs/INTEGRATION_ISSUES.md), and [deployment guide](docs/DEPLOY_NOTES.md).
+
 **Byte City AI Hackathon · RUET CSE Fest 2K27 · Mission 01**  
 **Build window:** December 10, 2026, 18:00–22:00 Bangladesh time (UTC+06:00)  
 **Audience:** three parallel implementation owners and team lead/integrator  

@@ -1,7 +1,8 @@
-# T2 — Rule Intelligence status
+# Rule engine verification and model evaluation
 
-**Owner:** Samprity Haque (`feature/rule-intelligence`, code as of `ee3ba34`, based on `main@9fa5948`)
-**Scope:** `app/rules/**`, `tests/rules/**`, this file. No other owner's files were touched, and no dependency was added.
+[Rule engine](T2_HANDOFF.md) · [Current integration results](INTEGRATION_AUDIT.md) · [Deployment settings](DEPLOY_NOTES.md)
+
+Samprity Haque's workstream produced the compiler, evaluator, and model fallback. This report preserves the branch-era tests and live OpenAI measurements from 10 December 2026. The integration audit records the current checkout's test results.
 
 ## 1. Implementation status
 
@@ -13,7 +14,7 @@
 | `app/rules/grammar.py` | Deterministic English→AST: quote protection, outcome extraction, phrase protection, recursive descent for both/either/spoken lists/"it is not the case that", leaf grounding. Refuses a leaf rather than dropping part of it. `rule_hints()` exposes outcome, numbers and quotes for cross-checking |
 | `app/rules/compiler.py` | `compile_ruleset`, `default_only`, `CompilationError`. All-or-nothing; disabled rules skipped unparsed; `(priority, id)` code-point order; static fact dependencies; content-addressed cache; request-aware deadline, bounded retries, bounded concurrency and single-flight for the fallback |
 | `app/rules/evaluator.py` | `evaluate_rules(ruleset, resolve_fact) -> RuleResult`, central `aggregate_matches()`, memoised fact callback, `explain()` |
-| `app/rules/llm_fallback.py` | Optional compile-time-only model fallback, **off by default**. Two providers: OpenAI (tested live with `gpt-4.1-mini`) and Anthropic. Structured output (unrolled JSON schema), strict validation, value normalisation and an evidence-based semantic cross-check |
+| `app/rules/llm_fallback.py` | Opt-in compile-time model fallback for OpenAI or Anthropic. Uses structured output, strict validation, value normalization, and a cross-check against the source text. [Provider configuration](DEPLOY_NOTES.md#optional-compile-time-model) |
 
 ### Defects fixed in the hardening pass
 
@@ -41,7 +42,7 @@ All 93 official keywords (36 + 8 + 49, checked against RL §2 and T3's `REGISTRY
 * Unquoted value lists made of words that aren't official enum values (the conventions say open text is quoted).
 * Paraphrases far from the desk conventions ("zooms past 70000"): `CompilationError`, unless the fallback is enabled.
 
-## 2. Test evidence
+## 2. Development test evidence
 
 Commands run from the repository root with Python 3.14.6 and pytest 9.1.1:
 
@@ -70,9 +71,9 @@ python -m pytest tests -q -p no:cacheprovider
 | `test_night0_rules.py` | 2 | the same Night 0 checks without the fixture file |
 | `test_security_and_regressions.py` | 53 | injection-like literals (incl. the brief's four), quoted grammar words, untrusted candidates, 32 held-out paraphrases |
 
-**Night 0:** seq 6 gives HOLD / `["ACCOUNT_TAKEOVER"]` / `["R-ATO-03"]` / no freeze, with facts `{f.mins_since_sim_swap: 15, counterparty.is_new: true, f.out_count_10m: 0, f.failed_logins_45m: 2}`, both from the fixture's facts and from T3's resolver over the fixture history. The final balance and the HTTP replay (seq 4 before seq 3, concurrently) belong to T1 and were not run: there is no T1 service yet.
+**Night 0.** The rule tests produced HOLD / `["ACCOUNT_TAKEOVER"]` / `["R-ATO-03"]` with no freeze and the four expected facts, both with explicit fixture facts and with the real resolver. The integrated HTTP service now passes the complete seven-event replay, including the sequence 4/3 wave and the resulting 65,000 Taka balance. [Integration results](INTEGRATION_AUDIT.md)
 
-**Provider tests:** all mocked. Live provider reliability is **not** measured: no credentials are configured and the SDK isn't installed.
+**Provider unit tests.** The automated suite uses mocked provider responses. The separate paid experiment below used real OpenAI calls.
 
 **Performance** (`python tests/rules/bench_rules.py`, laptop, includes `asyncio.run` overhead):
 
@@ -89,7 +90,7 @@ There is no global lock around evaluation. Facts are resolved once per event and
 
 ## 2a. Live OpenAI results (gpt-4.1-mini, 2026-12-10)
 
-`python tests/rules/live_openai.py --model gpt-4.1-mini --out report.json` reads `OPENAI_API_KEY` from the environment or the repo's `.env` (never printed). It uses 38 rules not seen anywhere else in the suite (`tests/rules/live_cases.py`), each with a hand-built expected AST, covering nested and/or/not up to four levels, unknown facts, an unsupported window, quoted Bangla and grammar words, type mismatches, negative and 20-digit numbers, 15 different features and 4 deliberately odd paraphrases. Answers are judged by **meaning** (exact AST, or identical results on 400 random typed fact assignments per rule, using the test suite's independent evaluator), not by JSON validity.
+`python tests/rules/live_openai.py --model gpt-4.1-mini --out report.json` runs the paid provider experiment. It reads `OPENAI_API_KEY` from the environment or a local environment file. It uses 38 held-out rules in [`live_cases.py`](../tests/rules/live_cases.py), each with a hand-built expected AST. Cases cover nested conditions, unknown facts, unsupported windows, quoted Bangla, type mismatches, large integers, 15 different features, and unusual paraphrases. A response matches the oracle when it produces the expected AST or agrees on 400 random typed fact assignments per rule.
 
 Six live runs were made while fixing defects; the last two ran on the latest `main` + T1 contracts + this branch (the deployment setup, with T3's keyword meanings in the prompt).
 
@@ -131,14 +132,14 @@ In the final run the model was wrong 6 times; the cross-check rejected all 6, so
 |---|---|
 | **Several matching rules** | Not specified in the official documents and no organizer clarification is in the repo. Provisional policy: most severe decision; reasons in evaluation order, first occurrence, NONE dropped; freeze if any matched DECLINE says freeze. All of it is in `aggregate_matches()`. |
 | Unsupported wording | Hidden paraphrases may use phrasing outside the grammar; without the fallback that is a 422 for the whole ruleset. 100% coverage of hidden cases cannot be claimed. |
-| Provider availability | OpenAI path tested live; the `openai` package is installed on Samprity's laptop only and is **not** in the project dependencies (the lead's call). Without it, or without a key, the fallback is off and grammar-only compiling still works. |
+| Provider availability | The prior live run used OpenAI. The SDK is installed with the project dependencies. Grammar-only compilation remains available when the fallback is disabled or unavailable. |
 | Model accuracy | The model alone is right about 32/38 on hard unseen rules, and its errors vary between runs. The cross-check stopped every wrong answer in the last two runs, but it is a set of evidence rules, not a proof, so a new kind of mistake could still pass. |
 | Many model-only rules at once | 8 parallel calls take about 1.5 s per wave, so roughly 16–20 rules the grammar can't read fit in a 4 s budget. Raise `NIGHT_WATCH_LLM_CONCURRENCY` if the account's rate limit allows. |
-| Compile timeouts | Grammar-only compiles take milliseconds. With the fallback, worst case ≈ `budget_s` (default 4.5 s). T1 must pass a smaller budget after long sequencing waits. |
+| Compile timeouts | The fallback has a 4.5 s default compile budget. A long sequencing wait can leave less time before the HTTP engine cuts off compilation. [Integration limits](INTEGRATION_ISSUES.md) |
 | Uncertain grounding | An ungroundable phrase reads as missing (`unknown.*`) instead of failing; that's deliberate (RL §1.6 item 5), but a misread phrase would silently be false. |
-| Teammate dependencies | `RuleResult` comes from `app.contracts` (T1 branch, not on main yet); local identical fallback until then. `app/__init__.py` and the fixture are on main. |
+| Shared contracts | The evaluator imports `RuleResult` directly from `app.contracts`. The integrated suite verifies the compiler and feature keyword tables agree. |
 
-## 4. Integration handoff
+## 4. Integration contract
 
 ```python
 from app.rules import compile_ruleset, default_only, evaluate_rules, explain, CompilationError
@@ -152,34 +153,11 @@ def explain(result, final_decision=None, final_reasons=None) -> str
 class CompilationError(Exception)
 ```
 
-```python
-try:
-    rs = await compile_ruleset(raw, budget_s=max(0.0, 8.0 - elapsed_s - 1.5))
-except CompilationError:
-    rs = default_only(raw)        # failed SESSION_START; failed RULES_UPDATE keeps the old rs
-result = evaluate_rules(rs, lambda k: resolve_fact(k, ctx))
-```
-
 * **Resolver contract:** called once per keyword per event, only for names in the keyword table. `None` means missing. An exception reads as missing.
 * **`RuleResult`:** `decision`, `reason_codes`, `matched_rules`, `freeze_requested`, `facts` (exactly the echo set, in rule order, `null` for missing).
-* **`CompilationError`:** raised for any enabled rule that cannot be compiled; nothing is published. T1 answers 422, consumes the seq and replays it for duplicates.
-* **Compiled rulesets are immutable** and safe to share; a successful update replaces the whole set and resets no history.
-* **Environment variables for deployment** (the fallback stays off unless the first four are set):
-
-  | Variable | Value |
-  |---|---|
-  | `NIGHT_WATCH_LLM` | `1` |
-  | `NIGHT_WATCH_LLM_PROVIDER` | `openai` |
-  | `OPENAI_API_KEY` | the team's key, from the host's secret store, never committed |
-  | `NIGHT_WATCH_LLM_MODEL` | `gpt-4.1-mini` (no default for OpenAI) |
-  | `NIGHT_WATCH_COMPILE_BUDGET` | optional, default `4.5` seconds; T1 should still pass `budget_s` per request |
-  | `NIGHT_WATCH_LLM_CONCURRENCY` | optional, default `8` |
-  | `NIGHT_WATCH_LLM_MAX_TOKENS` | optional, default `4096` |
-  | `NIGHT_WATCH_LLM_REASONING_EFFORT` | optional; only for reasoning models, leave unset for gpt-4.1-mini |
-
-  For Anthropic instead: `NIGHT_WATCH_LLM_PROVIDER=anthropic`, `ANTHROPIC_API_KEY`, optional `NIGHT_WATCH_LLM_MODEL` (default `claude-opus-5-5`).
-* **Dependency needing approval:** `openai` (tested with 3.66.0), only if the team turns the fallback on.
-* **Secrets:** `.env` is not covered by the team `.gitignore`; Samprity's checkout ignores it locally through `.git/info/exclude`. Adding `.env` to `.gitignore` is recommended (the lead's file).
+* **`CompilationError`.** A failed compile publishes no partial ruleset. The HTTP engine answers 422, consumes the sequence, and replays that result for duplicates.
+* **Ruleset replacement.** Compiled rulesets are immutable. A successful update replaces the whole ruleset and preserves event history.
+* **Deadlines and configuration.** The compiler accepts a separate `budget_s` for callers that can supply it. The current HTTP engine uses the compiler default and wraps it in the request deadline. [Integration limits](INTEGRATION_ISSUES.md) · [Provider setup](DEPLOY_NOTES.md#optional-compile-time-model)
 
 ## 5. Security checks
 
