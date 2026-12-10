@@ -69,11 +69,30 @@ class FeatureSpec:
     filter: Callable[[dict[str, Any]], bool] | None = None
 
 
-# ---------- History index cache (LRU on tuple identity) ----------
-# { type_str -> [(ts_seconds, event), ...] }, each list preserves history order.
+# ---------- History index cache (LRU with mandatory identity verification) ----------
+# Cache design:
+#
+#   key   = id(history)                       -- fast integer lookup
+#   value = (history_ref, HistoryIndex)       -- strong ref to the tuple +
+#                                                 its bucketed/pre-parsed form
+#
+# Why identity verification is required:
+#   id(x) is unique only among LIVE objects. When an entry is evicted by the
+#   LRU, the history tuple's id can later be reused by a completely different
+#   tuple. The cache therefore stores the tuple itself and checks
+#   `entry[0] is history` before every read. A mismatch forces a fresh build,
+#   so a wrong index can never be returned.
+#
+# Thread-safety:
+#   A module-level Lock guards the cache structure. Index BUILDS happen
+#   outside the lock to avoid serializing independent requests; the lock
+#   only brackets reads and the single insertion of a new entry.
 HistoryIndex = dict[str, list[tuple[int, dict[str, Any]]]]
 
+import threading  # noqa: E402
+
 _INDEX_CACHE: "OrderedDict[int, tuple[tuple, HistoryIndex]]" = OrderedDict()
+_CACHE_LOCK = threading.Lock()
 _MAX_CACHE = 64
 
 
@@ -97,24 +116,42 @@ def _build_index(history: tuple[dict[str, Any], ...]) -> HistoryIndex:
 
 
 def _get_index(history: tuple[dict[str, Any], ...]) -> HistoryIndex:
+    """Return the per-history index. Never returns a stale/wrong index:
+    an entry is reused only if its stored reference IS the same tuple."""
     if not history:
         return {}
     hid = id(history)
-    entry = _INDEX_CACHE.get(hid)
-    if entry is not None and entry[0] is history:
-        _INDEX_CACHE.move_to_end(hid)
-        return entry[1]
+
+    # Fast path: lookup + identity check under the lock.
+    with _CACHE_LOCK:
+        entry = _INDEX_CACHE.get(hid)
+        if entry is not None and entry[0] is history:
+            _INDEX_CACHE.move_to_end(hid)
+            return entry[1]
+
+    # Miss: build outside the lock to let independent builds run in parallel.
     idx = _build_index(history)
-    _INDEX_CACHE[hid] = (history, idx)
-    _INDEX_CACHE.move_to_end(hid)
-    while len(_INDEX_CACHE) > _MAX_CACHE:
-        _INDEX_CACHE.popitem(last=False)
+
+    # Install the entry; re-check in case another thread beat us for the
+    # exact same tuple. Correctness does NOT depend on winning this race —
+    # the identity check on entry[0] guarantees whatever ends up stored is
+    # bound to `history`.
+    with _CACHE_LOCK:
+        existing = _INDEX_CACHE.get(hid)
+        if existing is not None and existing[0] is history:
+            _INDEX_CACHE.move_to_end(hid)
+            return existing[1]
+        _INDEX_CACHE[hid] = (history, idx)
+        _INDEX_CACHE.move_to_end(hid)
+        while len(_INDEX_CACHE) > _MAX_CACHE:
+            _INDEX_CACHE.popitem(last=False)
     return idx
 
 
 def _clear_index_cache() -> None:
     """Test hook."""
-    _INDEX_CACHE.clear()
+    with _CACHE_LOCK:
+        _INDEX_CACHE.clear()
 
 
 # ---------- Aggregator ----------
