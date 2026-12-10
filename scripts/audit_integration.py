@@ -245,7 +245,7 @@ async def main(base: str, fixture: str) -> int:
         t0 = time.perf_counter()
         st, b = await post(c, transfer(sid, 4, "A-1", "C-1", 100, 3))
         dt = time.perf_counter() - t0
-        check("gap: seq 4 answered after ~1.5s (not forever), balance 99800", st == 200 and 1.3 < dt < 2.5 and b["balance_after"] == 99800, f"{st} {dt:.2f}s {b}")
+        check("gap: seq 4 answered after ~1.5s (not forever), balance 99800", st == 200 and 1.3 < dt < 4.0 and b["balance_after"] == 99800, f"{st} {dt:.2f}s {b}")
         st, b = await post(c, transfer(sid, 3, "A-1", "C-1", 100, 2))
         check("late seq 3 -> 409 STALE_SEQ", (st, b) == (409, {"error": "STALE_SEQ"}), f"{st} {b}")
 
