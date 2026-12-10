@@ -1123,3 +1123,18 @@ def _leaf_from_cmp(fact: str, cmp: _Cmp, store: Store, kind: str) -> Leaf:
     return Leaf(fact, cmp.op, _parse_scalar(cmp.raw or "", store, fact))
 
 
+# ============================================================ entry point
+
+
+def parse_rule_text(text: str) -> ParseReport:
+    store = Store()
+    s = normalize(text, store)
+    outcome, stop, cond_text = extract_outcome(s)
+    cond_text = protect(cond_text, store)
+    tokens = _TOKEN_RE.findall(cond_text)
+    if not tokens:
+        raise GrammarError("empty condition")
+    uncertain: list[str] = []
+    parser = _Parser(tokens, make_grounder(store, uncertain))
+    cond = parser.parse_all()
+    return ParseReport(cond, outcome, stop, uncertain)
