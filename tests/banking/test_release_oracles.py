@@ -9,6 +9,10 @@ from app.main import create_app
 from tests.banking.test_validation import make_event
 
 
+@pytest.fixture(autouse=True)
+def disable_live_provider(monkeypatch):
+    monkeypatch.setenv("NIGHT_WATCH_LLM", "0")
+
 def event(session_id, event_type, seq, **fields):
     return {**make_event(event_type), "session_id": session_id, "seq": seq, **fields}
 
