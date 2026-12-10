@@ -55,3 +55,74 @@ def aggregate_matches(matched: list[CompiledRule], default: Outcome) -> tuple[st
     return decision, reasons, freeze
 
 
+# ------------------------------------------------------------------ evaluation
+
+
+class _MemoResolver:
+    """Resolve each keyword at most once per event; unknown names are missing."""
+
+    def __init__(self, resolve_fact: FactResolver):
+        self._resolve = resolve_fact
+        self._cache: dict[str, Any] = {}
+
+    def __call__(self, name: str) -> Any:
+        if name in self._cache:
+            return self._cache[name]
+        if name.startswith(UNKNOWN_PREFIX) or not is_known_fact(name):
+            value = None  # RL §1.4: anything the table does not define is missing
+        else:
+            try:
+                value = self._resolve(name)
+            except Exception:
+                # A resolver failure must not crash a money event; it reads as
+                # missing.  (T3 resolver is pure and should never raise.)
+                value = None
+        self._cache[name] = value
+        return value
+
+
+def eval_condition(cond: Condition, facts: Callable[[str], Any]) -> bool:
+    if isinstance(cond, Leaf):
+        return apply_operator(cond.op, facts(cond.fact), cond.value)
+    if isinstance(cond, All):
+        return all(eval_condition(c, facts) for c in cond.children)  # empty all -> True
+    if isinstance(cond, AnyOf):
+        return any(eval_condition(c, facts) for c in cond.children)  # empty any -> False
+    if isinstance(cond, Not):
+        return not eval_condition(cond.child, facts)
+    return False
+
+
+def evaluate_rules(compiled_ruleset: CompiledRuleset, resolve_fact: FactResolver) -> RuleResult:
+    facts = _MemoResolver(resolve_fact)
+    matched: list[CompiledRule] = []
+    for rule in compiled_ruleset.rules:  # already enabled-only, sorted (priority, id)
+        if eval_condition(rule.when, facts):
+            matched.append(rule)
+            if rule.stop:
+                break
+    decision, reasons, freeze = aggregate_matches(matched, compiled_ruleset.default)
+    # Echo every known built-in/feature read by ANY enabled rule, including
+    # rules after a stop and short-circuited branches (PS §8.2).
+    echoed = {name: facts(name) for name in compiled_ruleset.fact_dependencies}
+    return RuleResult(
+        decision=decision,
+        reason_codes=reasons,
+        matched_rules=[r.id for r in matched],
+        freeze_requested=freeze,
+        facts=echoed,
+    )
+
+
+def collect_fact_dependencies(rules: Iterable[CompiledRule]) -> tuple[str, ...]:
+    """Ordered unique echoable keywords referenced by the given rules."""
+    from .ast import iter_leaves
+
+    seen: list[str] = []
+    for r in rules:
+        for leaf in iter_leaves(r.when):
+            if is_echoable(leaf.fact) and leaf.fact not in seen:
+                seen.append(leaf.fact)
+    return tuple(seen)
+
+
