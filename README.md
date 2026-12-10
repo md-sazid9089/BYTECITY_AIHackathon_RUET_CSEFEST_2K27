@@ -6,6 +6,8 @@ Byte City AI Hackathon — Mission 01 (RUET CSE Fest 2K27). A real-time, statefu
 
 ## Feature engine (T3)
 
+> Full handoff reference for integrators: [`docs/T3_HANDOFF.md`](docs/T3_HANDOFF.md).
+
 The feature engine answers "what does this past tell us about the current event" with a fixed, PDF-defined vocabulary. T2's rule evaluator calls it for every fact it needs; the result dictionary is also what the service echoes back under `facts` in a money-event response.
 
 ### Purpose
