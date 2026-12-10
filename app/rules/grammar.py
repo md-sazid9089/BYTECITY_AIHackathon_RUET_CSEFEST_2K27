@@ -504,6 +504,8 @@ class _Parser:
         if tok == "both" and self.peek(1) not in ("of", "ends"):
             self.i += 1
             a = self.parse_item(frozenset(terms | {"and"}))
+            if self.at((",", "and")):
+                self.i += 1
             if not self.eat(("and",)):
                 raise GrammarError("'both' without 'and'")
             self.skip_fillers()
@@ -512,6 +514,8 @@ class _Parser:
         if tok == "either" and self.peek(1) not in ("of",):
             self.i += 1
             a = self.parse_item(frozenset(terms | {"or"}))
+            if self.at((",", "or")):
+                self.i += 1
             if not self.eat(("or",)):
                 raise GrammarError("'either' without 'or'")
             b = self.parse_item(terms)
