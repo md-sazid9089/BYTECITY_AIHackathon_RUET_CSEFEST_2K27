@@ -8,10 +8,9 @@ import asyncio
 import json
 import pathlib
 
+import httpx
+import openai
 import pytest
-
-openai = pytest.importorskip("openai")
-httpx = pytest.importorskip("httpx")
 
 from app.rules import compiler, llm_fallback  # noqa: E402
 from app.rules.compiler import CompilationError, clear_cache, compile_rule_text, compile_ruleset  # noqa: E402

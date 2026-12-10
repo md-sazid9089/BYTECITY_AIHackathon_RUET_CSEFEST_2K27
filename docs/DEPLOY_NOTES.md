@@ -14,7 +14,7 @@ Use Python 3.12, one Uvicorn worker, and one running instance. All night state a
 | Instance configuration | One instance with continuous uptime for the evaluation window |
 | Grader timing | Health readiness within 90 seconds of the first call, and each `/decide` response within 8 seconds |
 
-The host normally provides `PORT`. For a manual deployment, set it to the port the proxy forwards to. The verified install uses [`requirements.txt`](../requirements.txt). The [package metadata](../pyproject.toml) declares a different set of versions.
+The host normally provides `PORT`. For a manual deployment, set it to the port the proxy forwards to. The verified install uses [`requirements.txt`](../requirements.txt). The [package metadata](../pyproject.toml) uses the same direct pins.
 
 ## Optional compile-time model
 

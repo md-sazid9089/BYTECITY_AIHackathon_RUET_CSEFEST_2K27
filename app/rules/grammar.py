@@ -860,45 +860,22 @@ def _match_feature(s: str, store: Store, window: int | None, inc: bool | None) -
     filt = _filter_of(s, types)
     fld = _field_of(s, agg)
 
-    def ok(f: FeatureSpec, use_inc: bool, use_key: bool, use_types: bool) -> bool:
-        if f.agg != agg or f.window != window:
-            return False
-        if use_types and types is not None and f.types != types:
-            return False
-        if (f.filter or None) != filt:
-            return False
-        if use_key and key is not None and f.key != key:
-            return False
-        if fld is not None and f.field is not None and f.field != fld:
-            return False
-        if use_inc and inc is not None and f.inc != inc:
-            return False
-        if use_inc and inc is None and f.inc:
-            return False  # default reading: "before this one" = current excluded
-        return True
-
-    for use_inc, use_key, use_types in (
-        (True, True, True),
-        (False, True, True),
-        (True, False, True),
-        (False, False, True),
-    ):
-        hits = [f for f in FEATURES if ok(f, use_inc, use_key, use_types)]
-        if len(hits) == 1:
-            confident = use_inc and use_key
-            return hits[0].name, confident
-        if len(hits) > 1:
-            if not use_inc:
-                # several features differ only by current inclusion and the
-                # text did not say: prefer the excluding one if unique
-                exc = [h for h in hits if not h.inc]
-                if len(exc) == 1:
-                    return exc[0].name, False
-            raise GrammarError(f"ambiguous feature: {[h.name for h in hits]}")
-    # Feature-shaped phrase with no table entry (e.g. an undefined window):
-    # RL §1.6 item 5 -- it reads a missing fact.
+    hits = [
+        f for f in FEATURES
+        if f.agg == agg and f.window == window
+        and (types is None or f.types == types)
+        and (f.filter or None) == filt
+        and (key is None or f.key == key)
+        and (fld is None or f.field == fld)
+        and f.inc == (inc is True)
+    ]
+    if len(hits) == 1:
+        return hits[0].name, True
+    if len(hits) > 1:
+        raise GrammarError(f"ambiguous feature: {[h.name for h in hits]}")
+    # RL §1.6. A different key or inclusion flag defines a different feature.
     desc = f"{agg}:{'/'.join(sorted(types or []))}:{key}:{window}:{filt}"
-    return UNKNOWN_PREFIX + desc, False
+    return UNKNOWN_PREFIX + desc, types is not None and key is not None
 
 
 # Patterns for built-ins and event fields, most specific first.
@@ -911,7 +888,7 @@ _SUBJECTS: tuple[tuple[str, str, str], ...] = (
     ("counterparty.is_new", r"\bnever\s+(?:paid|sent\s+(?:money\s+)?to)\b|\bnew\s+payee\b|\bpayee\s+(?:is|was)\s+new\b|\bfirst\s+time\s+(?:paying|they\s+pay|sending)\b|\b(?:has|have|had)\s+(?:already\s+)?paid\s+before\b|\bpaid\s+(?:this\s+payee\s+)?before\b|\bpayee\s+is\s+new\b|\bwhether\s+the\s+payee\s+is\s+new\b", "bool"),
     ("txn.amount_pct_of_monthly_avg", r"\bper\s*cent|\bpercent|%|\bpercentage\b", "int"),
     ("txn.hour", r"\bhour\b|\bo'clock\b|\bclock\b", "int"),
-    ("account.balance", r"\bbalance\b|\bcould\s+still\s+spend\b|\bavailable\s+to\s+spend\b|\bspendable\b", "int"),
+    ("account.balance", r"\bbalance\b|\bcould\s+still\s+spend\b|\bavailable\s+to\s+spend\b|\bavailable\s+funds\b|\bspendable\b", "int"),
     ("event.customer.avg_monthly_out", r"\baverage\s+monthly\b|\bmonthly\s+average\b|\bmonthly\s+outgoing\b|\bspends?\s+per\s+month\b", "int"),
     ("event.customer.account_age_days", r"\baccount\s+(?:was\s+)?opened\b|\baccount\s+age\b|\baccount\s+is\s+.*\bdays?\s+old\b|\bopened\b.*\bdays?\b|\bdays?\b.*\bopened\b|\bage\s+of\s+the\s+account\b", "int"),
     ("event.customer.last_active_days", r"\blast\s+active\b|\binactive\b|\bdormant\s+for\b|\bsince\s+.*\blast\s+(?:used|active)\b", "int"),
@@ -948,6 +925,15 @@ _SUBJECTS: tuple[tuple[str, str, str], ...] = (
     ("event.account_id", r"\baccount(?:'s)?\s+id\b|\baccount\s+is\s+" + _PH + r"|\bown\s+account\b", "str"),
     ("event.amount", r"\bamount\b|\btaka\b|\bsum\s+of\s+money\b|\bhow\s+much\b|\bvalue\s+of\s+the\b", "int"),
 )
+
+_NONCURRENT_BALANCE = re.compile(
+    r"\b(?:balance|available\s+funds)\b"
+    r"(?=.*\b(?:after\s+(?:this|the\s+current)\s+(?:event|payment|transaction)|tomorrow|"
+    r"(?:at\s+)?(?:the\s+)?end\s+of\s+(?:the\s+)?night)\b)"
+    r"|\b(?:projected|predicted|forecast|minimum|maximum|average|closing|opening)\s+"
+    r"(?:account\s+)?(?:balance|available\s+funds)\b"
+)
+
 
 _GEO_HOME_RE = re.compile(
     r"\b(?:in|from|at|is)\s+(?:the\s+)?(?:customer's|their|his|her)\s+(?:own\s+)?(?:home|usual)\s+(?:city|district|area|town|place|geo|location)\b"
@@ -1015,6 +1001,9 @@ def make_grounder(store: Store, uncertain: list[str]):
         subject = s_now
         if cmp is not None:
             subject = (s_now[: cmp.span[0]] + " " + s_now[cmp.span[1] :]).strip()
+
+        if cmp is not None and _NONCURRENT_BALANCE.search(subject):
+            return _leaf_from_cmp(UNKNOWN_PREFIX + "non_current_balance", cmp, store, "int")
 
         # 1) features (history aggregates)
         feat, confident = _match_feature(s_now, store, window, inc)
@@ -1101,15 +1090,15 @@ def _match_since(s: str, store: Store) -> tuple[str | None, bool]:
         return None, True
     filt = _filter_of(s, types)
     key = _key_of(s)
-    hits = [f for f in FEATURES if f.agg == "since" and f.types == types and (f.filter or None) == filt]
-    if key:
-        keyed = [f for f in hits if f.key == key]
-        if keyed:
-            hits = keyed
+    hits = [
+        f for f in FEATURES
+        if f.agg == "since" and f.types == types and (f.filter or None) == filt
+        and (key is None or f.key == key)
+    ]
     if len(hits) == 1:
         return hits[0].name, True
     if not hits:
-        return UNKNOWN_PREFIX + "since", False
+        return UNKNOWN_PREFIX + "since", key is not None
     raise GrammarError(f"ambiguous minutes-since feature {[h.name for h in hits]}")
 
 

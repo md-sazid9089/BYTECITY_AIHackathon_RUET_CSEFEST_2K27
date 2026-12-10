@@ -155,9 +155,15 @@ def test_near_collisions_stay_apart(phrase, keyword):
         f"the number of earlier outgoing payments {OUT} of the same account in the 17 minutes before this one is 1 or more",
         "the number of earlier failed logins of the same customer in the 50 minutes before this one is 1 or more",
         f"the sum of the amounts of the earlier outgoing payments {OUT} of the same account in the 45 minutes before this one is 1 or more",
+        f"the number of outgoing payments {OUT} of the same account in the 10 minutes before this one, counting this one, is at least 1",
+        "the number of earlier failed logins on the same device in the 45 minutes before this event is at least 1",
+        "the largest amount among earlier card payments of the same card in the 120 minutes before this one, excluding this one, is at least 1",
+        "the full minutes since the latest earlier SIM swap of the same device is at least 1",
+        "the projected account balance after this transaction is at least 1",
+        "the minimum account balance across the night is at least 1",
     ],
 )
-def test_unsupported_window_is_never_rounded_to_a_real_feature(phrase):
+def test_unlisted_fact_is_never_rounded_to_a_real_fact(phrase):
     clear_cache()
     cond, *_ = asyncio.run(compile_rule_text(SHAPES["condition_first"].format(c=phrase), use_fallback=False))
     assert cond.fact.startswith("unknown.")
