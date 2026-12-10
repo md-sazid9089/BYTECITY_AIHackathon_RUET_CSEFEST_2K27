@@ -174,3 +174,54 @@ def is_echoable(name: str) -> bool:
     return name in ECHOABLE_FACTS
 
 
+# --------------------------------------------------------------- enums
+ENUM_VALUES: dict[str, tuple[str, ...]] = {
+    "event.customer.segment": ("STUDENT", "SALARIED", "BUSINESS", "ELDERLY", "EXPAT_FAMILY", "GENERAL"),
+    "event.customer.age_band": ("18-25", "26-35", "36-45", "46-59", "60+"),
+    "event.rail": ("NPSB", "BEFTN", "RTGS", "INTERNAL"),
+    "event.entry_mode": ("ONLINE", "POS"),
+    "event.verdict": ("FRAUD", "LEGIT"),
+    "event.type": EVENT_TYPES,
+}
+
+# Plain-English names of event types (RL §2, "Plain name" column) plus
+# common inflections.  Longest first matters when matching.
+EVENT_TYPE_WORDS: tuple[tuple[str, str], ...] = (
+    (r"incoming remittances?|remittances? in|remittances?", "REMITTANCE_IN"),
+    (r"salary credits?|salary payments?|salar(?:y|ies)", "SALARY_CREDIT"),
+    (r"analyst verdicts?|verdicts?", "ANALYST_VERDICT"),
+    (r"beneficiary adds?|beneficiary additions?", "BENEFICIARY_ADD"),
+    (r"password resets?", "PASSWORD_RESET"),
+    (r"device changes?", "DEVICE_CHANGE"),
+    (r"sim swaps?|sim card swaps?|sim replacements?", "SIM_SWAP"),
+    (r"mfs cash-? ?outs?|cash-? ?outs?", "MFS_CASHOUT"),
+    (r"card payments?|card transactions?", "CARD_TXN"),
+    (r"bill payments?", "BILL_PAY"),
+    (r"transfers?", "TRANSFER"),
+    (r"log-? ?ins?|log-? ?in attempts?", "LOGIN"),
+)
+
+DECISION_WORDS = {"approve": "APPROVE", "hold": "HOLD", "decline": "DECLINE"}
+REASON_PHRASES: tuple[tuple[str, str], ...] = (
+    (r"account takeovers?", "ACCOUNT_TAKEOVER"),
+    (r"mule activity|money mule activity|mule", "MULE_ACTIVITY"),
+    (r"social engineering scams?|social engineering", "SOCIAL_ENGINEERING_SCAM"),
+    (r"card testing", "CARD_TESTING"),
+    (r"dormant reactivations?|dormant account reactivation", "DORMANT_REACTIVATION"),
+    (r"no fraud reason|no reason|without a fraud reason|without any fraud reason", "NONE"),
+)
+
+# Compact grammar summary handed to the optional model fallback.
+def keyword_digest() -> str:
+    lines = ["EVENT PATHS: " + ", ".join(sorted(EVENT_PATHS))]
+    lines.append("BUILT-INS: " + ", ".join(sorted(BUILTINS)))
+    for f in FEATURES:
+        win = f"{f.window}m window" if f.window is not None else "whole earlier night"
+        bits = [f.agg, "/".join(sorted(f.types)), f"same {f.key}", win]
+        if f.filter:
+            bits.append(f"filter={f.filter}")
+        if f.field:
+            bits.append(f"of={f.field}")
+        bits.append("current counts" if f.inc else "current excluded")
+        lines.append(f"{f.name}: " + ", ".join(bits))
+    return "\n".join(lines)
