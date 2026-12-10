@@ -74,6 +74,7 @@ class FakeClient:
 def provider(monkeypatch):
     def install(*script):
         client = FakeClient(script)
+        monkeypatch.setenv("NIGHT_WATCH_LLM_PROVIDER", "anthropic")
         monkeypatch.setattr(llm_fallback, "available", lambda: True)
         monkeypatch.setattr(llm_fallback, "_get_client", lambda: client)
         monkeypatch.setattr(compiler, "RETRY_PAUSE_S", 0.0)

@@ -4,14 +4,11 @@ Used ONLY when the deterministic grammar cannot translate a rule text, or
 grounded a phrase without an exact keyword-table match.  Never used for
 transaction decisions.
 
-Off unless NIGHT_WATCH_LLM=1 and the chosen provider is usable:
-  * NIGHT_WATCH_LLM_PROVIDER=anthropic (default): ANTHROPIC_API_KEY set and
-    the ``anthropic`` SDK installed; model NIGHT_WATCH_LLM_MODEL
-    (default claude-opus-5-5);
-  * NIGHT_WATCH_LLM_PROVIDER=openai: OPENAI_API_KEY and NIGHT_WATCH_LLM_MODEL
-    set (no default: the account's model must be named explicitly) and the
-    ``openai`` SDK installed.
-Neither SDK is in the project's dependencies yet: adding one is the lead's call.
+Enabled when the selected provider has credentials and its SDK is installed.
+OpenAI is the default provider and uses OPENAI_API_KEY and gpt-4.1-mini.
+Set NIGHT_WATCH_LLM_PROVIDER=anthropic to use ANTHROPIC_API_KEY with the
+Anthropic SDK and claude-opus-5-5. NIGHT_WATCH_LLM_MODEL overrides the
+provider's default model. Set NIGHT_WATCH_LLM=0 to disable provider calls.
 
 Trust boundary:
   * the model gets only the rule text and the compact keyword table, never
@@ -46,7 +43,7 @@ from .ast import (
 from .grammar import rule_hints
 from .semantics import BUILTINS, ECHOABLE_FACTS, ENUM_VALUES, EVENT_PATHS, FEATURES, OUT_TYPES, UNKNOWN_PREFIX, keyword_digest
 
-MODEL = os.environ.get("NIGHT_WATCH_LLM_MODEL", "claude-opus-5-5")  # Anthropic default
+DEFAULT_MODELS = {"openai": "gpt-4.1-mini", "anthropic": "claude-opus-5-5"}
 MAX_TOKENS = 2048
 
 _clients: dict = {}
@@ -61,13 +58,11 @@ def reset_usage() -> None:
 
 
 def provider() -> str:
-    return os.environ.get("NIGHT_WATCH_LLM_PROVIDER", "anthropic").strip().lower()
+    return os.environ.get("NIGHT_WATCH_LLM_PROVIDER", "openai").strip().lower()
 
 
 def current_model() -> str | None:
-    if provider() == "openai":
-        return os.environ.get("NIGHT_WATCH_LLM_MODEL") or None
-    return os.environ.get("NIGHT_WATCH_LLM_MODEL", MODEL)
+    return os.environ.get("NIGHT_WATCH_LLM_MODEL", DEFAULT_MODELS.get(provider())) or None
 
 
 class CandidateRejected(AstError):
@@ -79,11 +74,11 @@ class ProviderError(RuntimeError):
 
 
 def available() -> bool:
-    if os.environ.get("NIGHT_WATCH_LLM") != "1":
+    if os.environ.get("NIGHT_WATCH_LLM", "1") != "1" or not current_model():
         return False
     p = provider()
     if p == "openai":
-        if not os.environ.get("OPENAI_API_KEY") or not os.environ.get("NIGHT_WATCH_LLM_MODEL"):
+        if not os.environ.get("OPENAI_API_KEY"):
             return False
         module = "openai"
     elif p == "anthropic":
@@ -485,7 +480,7 @@ async def _ask_anthropic(text: str, timeout: float, structured: bool) -> str:
 async def _ask_openai(text: str, timeout: float, structured: bool) -> str:
     model = current_model()
     if not model:
-        raise ProviderError("NIGHT_WATCH_LLM_MODEL is not set")
+        raise ProviderError("No OpenAI model is configured")
     client = _get_client()
     kwargs: dict = dict(
         model=model,

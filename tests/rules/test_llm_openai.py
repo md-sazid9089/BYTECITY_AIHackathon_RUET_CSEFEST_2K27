@@ -1,14 +1,14 @@
 """OpenAI provider path, offline.
 
 The real ``openai`` SDK is used, but its HTTP traffic goes to an in-process
-fake (httpx.MockTransport), so request shape, SDK error classes, timeouts
+fake (httpx2.MockTransport), so request shape, SDK error classes, timeouts
 and finish reasons are exercised without a key or network.
 """
 import asyncio
 import json
 import pathlib
 
-import httpx
+import httpx2 as httpx
 import openai
 import pytest
 
@@ -57,10 +57,10 @@ class Server:
 def server(monkeypatch):
     def install(*script):
         srv = Server(*script)
-        monkeypatch.setenv("NIGHT_WATCH_LLM", "1")
-        monkeypatch.setenv("NIGHT_WATCH_LLM_PROVIDER", "openai")
+        monkeypatch.delenv("NIGHT_WATCH_LLM", raising=False)
+        monkeypatch.delenv("NIGHT_WATCH_LLM_PROVIDER", raising=False)
         monkeypatch.setenv("OPENAI_API_KEY", "sk-test-not-real")
-        monkeypatch.setenv("NIGHT_WATCH_LLM_MODEL", "test-model")
+        monkeypatch.delenv("NIGHT_WATCH_LLM_MODEL", raising=False)
         monkeypatch.setattr(compiler, "RETRY_PAUSE_S", 0.0)
         monkeypatch.setattr(
             llm_fallback, "_get_client",
@@ -79,14 +79,15 @@ def run(c):
     return asyncio.run(c)
 
 
-def test_available_needs_key_model_and_flag(monkeypatch):
-    monkeypatch.setenv("NIGHT_WATCH_LLM_PROVIDER", "openai")
-    monkeypatch.setenv("NIGHT_WATCH_LLM", "1")
+def test_available_uses_openai_defaults_with_a_key(monkeypatch):
+    monkeypatch.delenv("NIGHT_WATCH_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("NIGHT_WATCH_LLM", raising=False)
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
     monkeypatch.delenv("NIGHT_WATCH_LLM_MODEL", raising=False)
-    assert llm_fallback.available() is False  # never guesses a model
-    monkeypatch.setenv("NIGHT_WATCH_LLM_MODEL", "m")
     assert llm_fallback.available() is True
+    assert llm_fallback.current_model() == "gpt-4.1-mini"
+    monkeypatch.setenv("NIGHT_WATCH_LLM_MODEL", "m")
+    assert llm_fallback.current_model() == "m"
     monkeypatch.delenv("OPENAI_API_KEY")
     assert llm_fallback.available() is False
     monkeypatch.setenv("OPENAI_API_KEY", "sk-test")
@@ -102,7 +103,7 @@ def test_request_shape_and_usage(server):
     cond, outcome, stop = run(compile_rule_text(ODD))
     assert cond.to_dict() == GOOD["when"] and stop is True
     body = srv.requests[0]["body"]
-    assert body["model"] == "test-model"
+    assert body["model"] == "gpt-4.1-mini"
     assert body["response_format"]["type"] == "json_schema" and body["response_format"]["json_schema"]["strict"] is True
     assert [m["role"] for m in body["messages"]] == ["system", "user"]
     assert body["messages"][1]["content"] == "RULE TEXT:\n" + ODD

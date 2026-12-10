@@ -82,8 +82,10 @@ def test_extract_json_rejects_prose():
         llm_fallback._extract_json("I cannot do that")
 
 
-def test_fallback_off_by_default(monkeypatch):
+def test_fallback_unavailable_without_a_key(monkeypatch):
     monkeypatch.delenv("NIGHT_WATCH_LLM", raising=False)
+    monkeypatch.delenv("NIGHT_WATCH_LLM_PROVIDER", raising=False)
+    monkeypatch.delenv("OPENAI_API_KEY", raising=False)
     assert llm_fallback.available() is False
 
 
