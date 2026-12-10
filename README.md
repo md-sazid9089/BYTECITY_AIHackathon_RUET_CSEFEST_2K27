@@ -79,12 +79,15 @@ python scripts/bench_features.py
 | Local HTTP integration audit | 39 passed, including 16 concurrent Night 0 sessions |
 | Concurrent debit burst | 30 requests, 20 approvals and 10 declines, with balances applied in sequence |
 | Keyword audit | 49/49 history features, 8/8 built-ins, and 36/36 event paths matched |
+| Independent reliability audit | Night 0 328/328 checks over HTTP; 230 random nights, 50,466/50,466 checks against a separate reference model; 377/377 attack checks; 171,000/171,000 feature comparisons; no request over 8 s. [Report](docs/FINAL_RELIABILITY_AUDIT.md) |
 
 The [verification record](docs/INTEGRATION_AUDIT.md) includes the exact commands and test conditions.
 
 ## Deployment and scope
 
 Run a single worker and one instance behind public HTTPS. Sessions live in process memory, so a restart loses active state and stored responses. The built-in rule compiler works without credentials. The [deployment guide](docs/DEPLOY_NOTES.md) covers optional model configuration, hosted smoke tests, and submission requirements.
+
+To turn on the compile-time model fallback, set these in the host's secret store (placeholders in [`.env.example`](.env.example)): `NIGHT_WATCH_LLM=1`, `NIGHT_WATCH_LLM_PROVIDER=openai`, `NIGHT_WATCH_LLM_MODEL=gpt-4.1-mini` and `OPENAI_API_KEY`. `requirements.txt` installs the tested `openai` SDK. Without these the built-in reader handles the desk's standard wording on its own.
 
 When several rules match, the strictest decision wins. The first analyst verdict settles an open hold. These are implementation choices for cases the supplied material leaves open. See [integration notes](docs/INTEGRATION_ISSUES.md) for the complete list and compiler limitations.
 
@@ -96,6 +99,6 @@ When several rules match, the strictest decision wins. The first analyst verdict
 | Samprity Haque | Natural-language compiler, rule evaluator, and optional model fallback |
 | Syed Mohammed Sazid Ullah | Fact registry, feature engine, and replay tooling |
 
-Development used Codex and GitHub Copilot for banking implementation and verification, and Claude for feature-engine implementation and review. [Banking worklist](TAYEB_WORKLIST.md) · [Feature-engine handoff](docs/T3_HANDOFF.md)
+Development used Codex and GitHub Copilot for banking implementation and verification, and Claude for feature-engine implementation and review, and for the rule compiler, evaluator, model fallback and their tests. The optional compile-time fallback calls OpenAI `gpt-4.1-mini`. [Banking worklist](TAYEB_WORKLIST.md) · [Feature-engine handoff](docs/T3_HANDOFF.md)
 
 [Problem Statement](Night_Watch_Problem_Statement.pdf) · [Rule Language](Night_Watch_Rule_Language.pdf) · [Official Night 0 fixture](Night_Watch_Night_0.json) · [MIT License](LICENSE)

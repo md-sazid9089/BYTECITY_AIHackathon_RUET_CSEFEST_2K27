@@ -20,7 +20,7 @@
 | Random synthetic nights vs independent bank model, 110 nights, 4,283 deliveries (394 duplicates, random out-of-order pairs) | **24,289 / 24,289** checks |
 | Requests over 8 s / unexpected 5xx | **0 / 0** (max 3.0 s, which is the deliberate 1.5 s gap wait plus the 1.2 s test delay) |
 | Same suites rerun on the fixed branch (`96fe01e`) | Night 0 123/123, attack 377/377, 120 more nights 26,177/26,177, pytest 932 passed |
-| Defects found | **2 P1 in T2, fixed** (rule-reader wording gaps); **1 P1 in T1, open** (some impossible values accepted); several P2 ambiguities and deployment risks |
+| Defects found | **2 P1 in T2, fixed** (rule-reader wording gaps); **1 P1 in T1, fixed** (some impossible values accepted); several P2 ambiguities and deployment risks |
 
 **Verdict:** on everything that can be checked locally, the system behaves like a correct service. No P0 defect was observed: no wrong balance, no double spend, no session leak, no deadlock, no timeout. The remaining risks are rule wordings the reader has never seen (the main score risk, now partly fixed), the T1 validation gap, the unofficial multi-match policy, and a deployment I could not see.
 
@@ -176,7 +176,7 @@ Requests over 8 s: 0. HTTP 500: 0. Memory and CPU were not measured.
 | Duplicate with a different `received_at` | "same seq, same payload" | 409 PAYLOAD_MISMATCH | low |
 | Event with `received_at` earlier than `ts` | "never earlier than ts" (a guarantee) | 400 INVALID_FIELD | low |
 | Consecutive gaps | not stated | one 1.5 s wait, then skip to the lowest waiting seq | low |
-| Impossible non-amount values (`ref_seq` ≤ 0, negative day counts, negative balance/capacity, gap ≤ 0) | "wrong type or an impossible value … and so on" | **accepted as valid** | **P1 (T1)**, see section 18 |
+| Impossible non-amount values (`ref_seq` ≤ 0, negative day counts, negative balance/capacity/gap) | "wrong type or an impossible value … and so on" | now 400 INVALID_FIELD (D2) | low |
 
 ## 17. Security
 
@@ -196,11 +196,11 @@ Rule text is data: quoted literals such as "ignore previous instructions" keep t
 * **Expected:** `{"fact": "f.out_new_sum_90m", "op": "gte", "value": 30000}`.
 * **Fix:** `protect()` keeps a comma-bounded window with its subject unless an outcome or connective follows. 3 regression tests. Commit `96fe01e` on the same branch.
 
-### D2 — T1, P1, open: some impossible values are accepted, and then the real event is refused
+### D2 — T1, P1, fixed: some impossible values were accepted, and then the real event was refused
 * **Reproduce:** after SESSION_START, send `ANALYST_VERDICT` seq 2 with `ref_seq: 0` → 200 ACK. Then send a valid seq 2 → 409 PAYLOAD_MISMATCH. Same for `customer.account_age_days: -1`; and SESSION_START with balance −5, capacity −1, gap 0 → 200.
 * **Expected (if the grader treats them as impossible values):** 400 INVALID_FIELD, seq not used.
 * **Root cause:** `app/validation.py` checks types but not ranges for these fields.
-* **Proposed minimal fix (Tayeb):** `ref_seq` ≥ 1; `account_age_days`, `last_active_days`, `avg_monthly_out` ≥ 0; account `balance` ≥ 0; `hold_capacity_per_hour` ≥ 0; `gap_timeout_ms` ≥ 1. Add one test per field.
+* **Fix applied:** `ref_seq` ≥ 1; `account_age_days`, `last_active_days`, `avg_monthly_out` ≥ 0; account `balance` ≥ 0; `hold_capacity_per_hour` ≥ 0; `gap_timeout_ms` ≥ 0 (the spec fixes it at 1500; 0 stays allowed because existing tests use it). Zero values and a future `ref_seq` are still accepted. 8 table rows added to `tests/banking/test_validation.py`, each checking the seq is not used; they fail without the fix. Verified over HTTP: after each rejection the valid event at the same seq is processed normally.
 * **Dimensions:** validation, plus the event that follows at the same seq.
 
 ## 19. Not verified
