@@ -228,8 +228,12 @@ class Sessions:
 
 
 def _same_payload(first: Event, second: Event) -> bool:
-    """Compare JSON values without conflating numbers, booleans, or strings."""
-    pairs: list[tuple[Any, Any]] = [(first, second)]
+    """Compare type-strict JSON values, ignoring the top-level received_at."""
+    if first.keys() != second.keys():
+        return False
+    pairs: list[tuple[Any, Any]] = [
+        (value, second[key]) for key, value in first.items() if key != "received_at"
+    ]
     while pairs:
         left, right = pairs.pop()
         if type(left) is not type(right):

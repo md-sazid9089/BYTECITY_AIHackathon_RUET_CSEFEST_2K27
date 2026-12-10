@@ -93,25 +93,32 @@ def test_empty_groups():
     assert res.matched_rules == ["a"]
 
 
-def test_freeze_only_from_matched_decline():
+def test_decline_wins_and_only_decline_reasons_are_returned():
     matched = [
         CompiledRule("x", 1, All(()), Outcome("HOLD", "ACCOUNT_TAKEOVER", False), False),
         CompiledRule("y", 2, All(()), Outcome("DECLINE", "MULE_ACTIVITY", True), False),
+        CompiledRule("z", 3, All(()), Outcome("APPROVE", "NONE"), False),
     ]
     decision, reasons, freeze = aggregate_matches(matched, Outcome("APPROVE", "NONE"))
     assert decision == "DECLINE" and freeze is True
-    assert reasons == ["ACCOUNT_TAKEOVER", "MULE_ACTIVITY"]
+    assert reasons == ["MULE_ACTIVITY"]
 
 
 def test_reason_codes_dedup_and_none_dropped():
     matched = [
-        CompiledRule("x", 1, All(()), Outcome("APPROVE", "NONE"), False),
+        CompiledRule("x", 1, All(()), Outcome("HOLD", "NONE"), False),
         CompiledRule("y", 2, All(()), Outcome("HOLD", "CARD_TESTING"), False),
         CompiledRule("z", 3, All(()), Outcome("HOLD", "CARD_TESTING"), False),
     ]
     assert aggregate_matches(matched, Outcome("APPROVE", "NONE")) == ("HOLD", ["CARD_TESTING"], False)
-    only_none = matched[:1]
-    assert aggregate_matches(only_none, Outcome("HOLD", "MULE_ACTIVITY")) == ("APPROVE", ["NONE"], False)
+
+
+def test_none_is_returned_when_the_winning_rule_has_no_reason():
+    matched = [
+        CompiledRule("x", 1, All(()), Outcome("HOLD", "CARD_TESTING"), False),
+        CompiledRule("y", 2, All(()), Outcome("DECLINE", "NONE"), False),
+    ]
+    assert aggregate_matches(matched, Outcome("APPROVE", "NONE")) == ("DECLINE", ["NONE"], False)
 
 
 def test_priority_then_id_codepoint_order_and_disabled_excluded():

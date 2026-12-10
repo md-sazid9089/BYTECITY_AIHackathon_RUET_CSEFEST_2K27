@@ -92,7 +92,9 @@ class SequencingTests(IsolatedAsyncioTestCase):
         self.assertFalse(began_update.is_set())
         self.assert_event_response(await self.post(event(3)), 200, ACK.body)
         await asyncio.wait_for(began_update.wait(), 1)
-        duplicate = asyncio.create_task(self.post(dict(reversed(list(update.items())))))
+        retry = dict(reversed(list(update.items())))
+        retry["received_at"] = "2026-12-10T23:00:06+06:00"
+        duplicate = asyncio.create_task(self.post(retry))
         conflict = await self.post({**update, "rules": rules("changed")})
         self.assert_event_response(conflict, 409, b'{"error":"PAYLOAD_MISMATCH"}')
         await asyncio.sleep(0)
@@ -187,19 +189,26 @@ class SequencingTests(IsolatedAsyncioTestCase):
         self.assertIsNone(self.sessions._sessions["S-1"].gap_deadline)
 
     async def test_payload_comparison_is_type_strict_and_keeps_raw_fields(self):
+        processed_seqs = []
+
         async def process(request, _, _session):
             self.assertNotIn("extra", request)
+            processed_seqs.append(request["seq"])
             return Outcome(ACK)
 
         await self.setup_service(process)
         await self.post(start())
-        original = event(2, extra={"nested": [True, 1, "one"]})
+        extra = {"nested": [True, 1, "one"], "received_at": "part of the payload"}
+        original = event(2, extra=extra)
         self.assert_event_response(await self.post(original), 200, ACK.body)
+        retry = {**original, "received_at": "2026-12-10T23:00:04+06:00"}
+        self.assert_event_response(await self.post(retry), 200, ACK.body)
+        self.assertEqual(processed_seqs, [1, 2])
         for candidate in [
-            {**original, "extra": {"nested": [1, 1, "one"]}},
-            {**original, "extra": {"nested": [True, 1.0, "one"]}},
-            {**original, "extra": {"nested": [1, True, "one"]}},
-            {**original, "received_at": "2026-12-10T23:00:02+06:00"},
+            {**retry, "extra": {**extra, "nested": [1, 1, "one"]}},
+            {**original, "extra": {**extra, "nested": [True, 1.0, "one"]}},
+            {**original, "extra": {**extra, "nested": [1, True, "one"]}},
+            {**original, "extra": {**extra, "received_at": "changed payload field"}},
         ]:
             self.assert_event_response(await self.post(candidate), 409, b'{"error":"PAYLOAD_MISMATCH"}')
 

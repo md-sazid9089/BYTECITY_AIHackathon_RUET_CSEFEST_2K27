@@ -157,14 +157,18 @@ def test_resolver_values_are_not_shared_between_events():
     assert evaluate_rules(c, {"f.mins_since_sim_swap": 500}.get).matched_rules == []
 
 
-def test_aggregation_policy_is_provisional_and_central():
-    # PROVISIONAL (not in the official documents): most severe decision wins,
-    # reasons in evaluation order without repeats, NONE dropped if others exist.
+def test_aggregation_returns_only_winning_reasons_in_evaluation_order():
     from app.rules.ast import CompiledRule, Leaf, Outcome
 
     def r(i, d, reason, freeze=False):
         return CompiledRule(i, 1, Leaf("f.x", "eq", 1), Outcome(d, reason, freeze), False, "")
 
-    out = aggregate_matches([r("a", "APPROVE", "NONE"), r("b", "HOLD", "MULE_ACTIVITY"), r("c", "DECLINE", "CARD_TESTING", True),
-                             r("d", "HOLD", "MULE_ACTIVITY")], Outcome("APPROVE", "NONE"))
-    assert out == ("DECLINE", ["MULE_ACTIVITY", "CARD_TESTING"], True)
+    matched = [
+        r("a", "APPROVE", "NONE"),
+        r("b", "HOLD", "MULE_ACTIVITY"),
+        r("c", "DECLINE", "CARD_TESTING", True),
+        r("d", "DECLINE", "ACCOUNT_TAKEOVER"),
+    ]
+    assert aggregate_matches(matched, Outcome("APPROVE", "NONE")) == (
+        "DECLINE", ["CARD_TESTING", "ACCOUNT_TAKEOVER"], True,
+    )

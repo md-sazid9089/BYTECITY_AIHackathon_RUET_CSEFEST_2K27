@@ -108,13 +108,17 @@ def test_novel_nested_english_against_independent_predicates(amount, rail, memo)
     hold = amount >= 500 and (memo is None or "rent" not in memo.lower())
     decline = amount >= 500 and rail == "RTGS"
     matches = (["R-1"] if hold else []) + (["R-2"] if decline else ["R-3"])
-    reasons = (["MULE_ACTIVITY"] if hold else []) + (["ACCOUNT_TAKEOVER"] if decline else [])
     decision = "DECLINE" if decline else "HOLD" if hold else "APPROVE"
+    reasons = {
+        "DECLINE": ["ACCOUNT_TAKEOVER"],
+        "HOLD": ["MULE_ACTIVITY"],
+        "APPROVE": ["NONE"],
+    }[decision]
 
     with TestClient(create_app()) as client:
         start(client, session_id, rules)
         result = client.post("/decide", json=event(session_id, "TRANSFER", 2, amount=amount, rail=rail, memo=memo))
-        assert_money(result, decision=decision, reasons=reasons or ["NONE"], matches=matches,
+        assert_money(result, decision=decision, reasons=reasons, matches=matches,
                      balance=5000 if decline else 5000 - amount, facts={"account.balance": 5000})
 
 

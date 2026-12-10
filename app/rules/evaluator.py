@@ -17,8 +17,6 @@ from app.contracts import RuleResult
 FactResolver = Callable[[str], Any]
 
 # ------------------------------------------------------------------ aggregation
-# PROVISIONAL POLICY (handoff §12): the supplied documents do not say how the
-# outcomes of several matching rules combine.  Everything about it lives here.
 DECISION_SEVERITY = {"APPROVE": 0, "HOLD": 1, "DECLINE": 2}
 
 
@@ -27,17 +25,18 @@ def aggregate_matches(matched: list[CompiledRule], default: Outcome) -> tuple[st
 
     * no match            -> default decision, [default reason]
     * decision            -> most severe matched decision (DECLINE > HOLD > APPROVE)
-    * reason_codes        -> matched rules' reasons in evaluation order, first
-                             occurrence only, NONE dropped; ["NONE"] if empty
+    * reason_codes        -> winning rules' unique reasons in evaluation order,
+                             with ["NONE"] used only if no other reason remains
     * freeze_requested    -> any matched DECLINE rule says freeze
     """
     if not matched:
         return default.decision, [default.reason], False
     decision = max((r.then.decision for r in matched), key=DECISION_SEVERITY.__getitem__)
     reasons: list[str] = []
-    for r in matched:
-        if r.then.reason != "NONE" and r.then.reason not in reasons:
-            reasons.append(r.then.reason)
+    for rule in matched:
+        outcome = rule.then
+        if outcome.decision == decision and outcome.reason != "NONE" and outcome.reason not in reasons:
+            reasons.append(outcome.reason)
     if not reasons:
         reasons = ["NONE"]
     freeze = any(r.then.decision == "DECLINE" and r.then.freeze for r in matched)
