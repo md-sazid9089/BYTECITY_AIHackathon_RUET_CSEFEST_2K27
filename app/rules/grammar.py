@@ -318,6 +318,17 @@ def protect(s: str, store: Store) -> str:
 
     s = re.sub(r"\s*,?\s*\bignoring\s+(?:the\s+)?(?:upper\s+and\s+lower\s+)?case\b\s*,?", " ignoring_case ", s)
     s = _VALUE_LIST_RE.sub(_vl, s)
+    # current-exclusion remarks first, so "not counting this one" never reads as inclusion
+    s = re.sub(
+        r"\s*,?\s*\b(?:not\s+counting|without\s+counting|excluding|leaving\s+out|apart\s+from|other\s+than|besides)\s+(?:this|the\s+current|the\s+present)(?:\s+(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment))?(?:\s+(?:itself))?\b\s*,?",
+        " _exc_ ",
+        s,
+    )
+    s = re.sub(
+        r"\s*,?\s*\b(?:with\s+)?(?:this|the\s+current)\s+(?:one|event|payment|transaction|transfer)\s+(?:not\s+included|not\s+counted|excluded|does\s+not\s+count|doesn't\s+count)\b\s*,?",
+        " _exc_ ",
+        s,
+    )
     # current-inclusion remarks are often set off by commas
     s = re.sub(
         r"\s*,?\s*\b(?:including|counting|plus|together\s+with)\s+(?:this|the\s+current|the\s+present)(?:\s+(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment))?(?:\s+(?:too|as\s+well|itself))?\b\s*,?",
@@ -493,6 +504,8 @@ class _Parser:
         if tok == "both" and self.peek(1) not in ("of", "ends"):
             self.i += 1
             a = self.parse_item(frozenset(terms | {"and"}))
+            if self.at((",", "and")):
+                self.i += 1
             if not self.eat(("and",)):
                 raise GrammarError("'both' without 'and'")
             self.skip_fillers()
@@ -501,6 +514,8 @@ class _Parser:
         if tok == "either" and self.peek(1) not in ("of",):
             self.i += 1
             a = self.parse_item(frozenset(terms | {"or"}))
+            if self.at((",", "or")):
+                self.i += 1
             if not self.eat(("or",)):
                 raise GrammarError("'either' without 'or'")
             b = self.parse_item(terms)
@@ -983,9 +998,9 @@ def make_grounder(store: Store, uncertain: list[str]):
             s_now = s_now.replace("_inc_", " ")
             inc = True
             s_now = _INC_RE.sub(" ", s_now)
-        elif _EXC_RE.search(s_now):
+        elif "_exc_" in s_now or _EXC_RE.search(s_now):
             inc = False
-            s_now = _EXC_RE.sub(" ", s_now)
+            s_now = _EXC_RE.sub(" ", s_now.replace("_exc_", " "))
         # fixed feature filters that look like thresholds
         s_now = _FILTER_BIG.sub(" _big_ ", s_now)
         s_now = _FILTER_SMALL.sub(" _small_ ", s_now)
@@ -1025,6 +1040,8 @@ def make_grounder(store: Store, uncertain: list[str]):
                 return _leaf_from_cmp("txn.geo_is_home", cmp, store, "bool")
             if cmp is not None and cmp.op == "is_missing":
                 return Leaf("txn.geo_is_home", "is_missing", None)
+            if cmp is None:
+                _check_whole_statement(subject)
             neg = bool(re.search(r"\bnot\b|\baway\b|\boutside\b|\bisn't\b|\bwasn't\b|\bother\s+than\b", subject))
             return Leaf("txn.geo_is_home", "eq", not neg)
 
@@ -1127,11 +1144,25 @@ def _enum_leaf(fact: str, s: str, store: Store) -> Leaf:
     raise GrammarError(f"cannot read enum value in {s!r}")
 
 
+_EXTRA_CLAUSE_RE = re.compile(r"\b(?:while|whilst|whereas|although|though|but|plus|as\s+well\s+as|at\s+the\s+same\s+time)\b")
+
+
+def _check_whole_statement(s: str) -> None:
+    """A yes/no or enum statement with no comparator must not carry another
+    clause (a number, or a joining word), or that clause would be dropped."""
+    bare = re.sub(_PH + r"\w+" + _PE, " ", s)
+    if re.search(r"\d", bare) or _EXTRA_CLAUSE_RE.search(bare):
+        raise GrammarError(f"statement carries an extra clause: {s!r}")
+
+
 def _ground_fact(fact, kind, cmp, s_now, subject, store, uncertain, leaf_text) -> Condition:
     if kind == "enum" and (cmp is None or cmp.op in ("eq", "neq") or cmp.lst is not None):
         if cmp is None or cmp.op in ("in", "not_in") or (cmp.raw and enum_value(fact, cmp.raw.strip().rstrip(".")) is None and not re.search(_PH + "q|\\btrue\\b|\\bfalse\\b|\\bnull\\b|\\d", cmp.raw or "")):
+            if cmp is None:
+                _check_whole_statement(s_now)
             return _enum_leaf(fact, s_now, store)
     if kind == "bool" and (cmp is None or (cmp.op == "eq" and cmp.raw is None)):
+        _check_whole_statement(s_now)
         return Leaf(fact, "eq", _bool_proposition(fact, s_now))
     if cmp is None:
         # "sent by RTGS" handled above; a bare string fact with no comparator

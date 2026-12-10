@@ -149,3 +149,58 @@ def test_brief_injection_literals_are_plain_strings(lit):
     assert (outcome.decision, outcome.reason, outcome.freeze, stop) == ("HOLD", "SOCIAL_ENGINEERING_SCAM", False, False)
     assert eval_condition(cond, {"event.memo": "xx " + lit.upper() + " yy"}.get) is True
     assert eval_condition(cond, {"event.memo": "nothing here"}.get) is False
+
+
+# Defects found while preparing the live OpenAI test (2026-12-10).
+def _c(text):
+    import asyncio
+
+    from app.rules.compiler import clear_cache, compile_rule_text
+
+    clear_cache()
+    return asyncio.run(compile_rule_text(text, use_fallback=False))
+
+
+def test_comma_before_and_inside_both():
+    cond, *_ = _c("If both it is not the case that the transfer rail is one of RTGS and NPSB, and the amount is more than 200000 Taka, "
+                  "hold it for the analysts as mule activity, and keep checking the rest.")
+    assert cond.to_dict() == {"all": [{"not": {"fact": "event.rail", "op": "in", "value": ["RTGS", "NPSB"]}},
+                                      {"fact": "event.amount", "op": "gt", "value": 200000}]}
+
+
+def test_comma_before_or_inside_either_after_a_quoted_list():
+    cond, *_ = _c('Hold it as a social engineering scam and keep checking the rest when either the memo contains any of these, ignoring case: '
+                  '"lottery", "prize", or the amount is 9000 Taka or more.')
+    assert cond.to_dict() == {"any": [{"fact": "event.memo", "op": "contains_any", "value": ["lottery", "prize"]},
+                                      {"fact": "event.amount", "op": "gte", "value": 9000}]}
+
+
+def test_not_counting_this_one_means_excluded():
+    base = ("Hold it as mule activity and keep checking the rest when the number of different sending accounts among the "
+            "{e}transfers to the same payee account in the 60 minutes before this one, {inc}, is 3 or more.")
+    assert _c(base.format(e="earlier ", inc="not counting this one"))[0].fact == "f.payers_60m"
+    assert _c(base.format(e="", inc="counting this one"))[0].fact == "f.senders_to_cp_60m"
+
+
+def test_four_level_either_both_not_either():
+    cond, *_ = _c('Hold it as card testing and keep checking the rest when either both the card used is "K-9" and it is not the case that '
+                  'either the merchant\'s country is "BD" or the card was used at a point of sale, or the number of earlier card payments '
+                  'of the same card in the 15 minutes before this one is 10 or more.')
+    assert cond.to_dict() == {"any": [
+        {"all": [{"fact": "event.card_id", "op": "eq", "value": "K-9"},
+                 {"not": {"any": [{"fact": "event.merchant.country", "op": "eq", "value": "BD"},
+                                  {"fact": "event.entry_mode", "op": "eq", "value": "POS"}]}}]},
+        {"fact": "f.card_txn_15m", "op": "gte", "value": 10}]}
+
+
+@pytest.mark.parametrize("text", [
+    "Should money head to a payee this customer has never sent money to before while their SIM got swapped within the past 60 minutes, "
+    "decline it as an account takeover, freeze the account, and don't check any further rules.",
+    "If it's a transfer to a payee they have never paid before plus the amount tops 9000, hold it as mule activity and keep checking the rest.",
+    "If the event was made away from the customer's home city while the hour is late, hold it as mule activity and keep checking the rest.",
+])
+def test_yes_no_statement_never_swallows_another_clause(text):
+    from app.rules.compiler import CompilationError
+
+    with pytest.raises(CompilationError):
+        _c(text)
