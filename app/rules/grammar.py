@@ -540,3 +540,175 @@ def AllOrSingle(node: Condition, forced: str | None) -> Condition:
     return node
 
 
+# ============================================================ 5. leaf grounding
+
+_N = r"(-?\d+)"
+_UNIT = r"(?:\s+(?:taka|tk|bdt|minutes?|mins?|ago|times?|days?|percent|per\s+cent|%|o'clock|hours?|in\s+total|altogether|of\s+them|or\s+so))*"
+_WINDOW_RE = re.compile(
+    r"\b(?:in|during|over|across|inside|for)\s+the\s+(?:last\s+|past\s+|previous\s+|preceding\s+|prior\s+)?(?P<w>\d+)\s+minutes?"
+    r"(?P<tail>(?:\s+(?:just\s+|right\s+|immediately\s+)?(?:before|prior\s+to|preceding|leading\s+up\s+to|up\s+to(?:\s+and\s+including)?|ending\s+(?:at|with))"
+    r"\s+(?:this|it|that|the\s+current|now|the\s+time\s+of\s+this)(?:\s+(?:one|event|payment|transaction|transfer|login|attempt|card\s+payment|cash-?out|bill\s+payment|request))?)?"
+    r"(?:\s*,?\s*(?:with\s+)?both\s+ends\s+(?:of\s+the\s+window\s+)?included)?)"
+)
+_INC_RE = re.compile(
+    r"\b(?:including|counting|plus|together\s+with|as\s+well\s+as|and\s+also)\s+(?:this|the\s+current|the\s+present)\s*(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment)?\b"
+    r"|\b(?:this|the\s+current)\s+(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment)\s+(?:included|counted|also\s+counts|counts\s+too|counts\s+as\s+well|counts)\b"
+    r"|\bup\s+to\s+and\s+including\b|\bthis\s+one\s+too\b|\bincluding\s+itself\b"
+)
+_EXC_RE = re.compile(
+    r"\b(?:not\s+counting|excluding|apart\s+from|other\s+than|besides)\s+(?:this|the\s+current)\b|\b(?:this|the\s+current)\s+(?:one|event|payment)\s+(?:does\s+not|doesn't)\s+count\b"
+)
+_FILTER_BIG = re.compile(
+    r"\b(?:of|worth|for|amounting\s+to|each\s+(?:of|for|worth)?|whose\s+amount\s+(?:is|was)|with\s+(?:an?\s+)?amounts?\s+(?:of\s+)?|that\s+(?:were|was|are|is)(?:\s+for)?)\s*"
+    r"(?:at\s+least\s+10000(?:\s+taka)?|10000(?:\s+taka)?\s+_or_more)"
+    r"|\b(?:at\s+least\s+10000|10000(?:\s+taka)?\s+_or_more)\s+(?:taka\s+)?(?:each|apiece)\b"
+)
+_FILTER_SMALL = re.compile(
+    r"\b(?:of|worth|for|amounting\s+to|each\s+(?:of|for|worth)?|whose\s+amount\s+(?:is|was)|with\s+(?:an?\s+)?amounts?\s+(?:of\s+)?|that\s+(?:were|was|are|is)(?:\s+for)?)\s*"
+    r"(?:at\s+most\s+100|no\s+more\s+than\s+100|100(?:\s+taka)?\s+_or_less)(?:\s+taka)?\b"
+    r"|\b(?:at\s+most\s+100|no\s+more\s+than\s+100|100(?:\s+taka)?\s+_or_less)\s+(?:taka\s+)?(?:each|apiece)\b"
+)
+
+
+@dataclass
+class _Cmp:
+    op: str
+    raw: str | None  # raw value text (for eq/neq), or None
+    num: int | None = None
+    lst: list[str] | None = None
+    span: tuple[int, int] = (0, 0)
+    since: bool = False  # "N minutes ago" style
+
+
+def _find_comparator(s: str) -> _Cmp | None:
+    """Locate the comparison phrase of a leaf. Returns the last strong match."""
+    cands: list[_Cmp] = []
+
+    def add(op, m, num=None, raw=None, lst=None, since=False):
+        cands.append(_Cmp(op, raw, num, lst, m.span(), since))
+
+    for m in re.finditer(r"\b(?:is\s+|was\s+|are\s+|were\s+|be\s+)?missing_or_null\b|\bis\s+missing\b", s):
+        add("is_missing", m)
+    for m in re.finditer(rf"\b(?:is\s+|was\s+|are\s+|has\s+been\s+)?no\s+more\s+than\s+{_N}{_UNIT}", s):
+        add("lte", m, int(m.group(1)), since="ago" in m.group(0))
+    for m in re.finditer(rf"\b(?:is\s+|was\s+|are\s+|has\s+been\s+)?(?:no\s+less|no\s+fewer|not\s+less|not\s+fewer)\s+than\s+{_N}{_UNIT}", s):
+        add("gte", m, int(m.group(1)), since="ago" in m.group(0))
+    for m in re.finditer(rf"\b(?:is\s+|was\s+|are\s+|of\s+|has\s+been\s+)?at\s+least\s+{_N}{_UNIT}", s):
+        add("gte", m, int(m.group(1)), since="ago" in m.group(0))
+    for m in re.finditer(rf"\b(?:is\s+|was\s+|are\s+|of\s+|has\s+been\s+)?at\s+most\s+{_N}{_UNIT}", s):
+        add("lte", m, int(m.group(1)), since="ago" in m.group(0))
+    for m in re.finditer(rf"(?<!no\s)(?<!not\s)\b(?:is\s+|was\s+|are\s+|has\s+been\s+)?more\s+than\s+{_N}{_UNIT}", s):
+        if re.search(r"\bno\s+$|\bnot\s+$", s[: m.start()]):
+            continue
+        add("gt", m, int(m.group(1)), since="ago" in m.group(0))
+    for m in re.finditer(rf"\b(?:is\s+|was\s+|are\s+|has\s+been\s+)?(?:less|fewer)\s+than\s+{_N}{_UNIT}", s):
+        if re.search(r"\bno\s+$|\bnot\s+$", s[: m.start()]):
+            continue
+        add("lt", m, int(m.group(1)), since="ago" in m.group(0))
+    for m in re.finditer(rf"(?<![\w.]){_N}((?:\s+[a-z'%-]+){{0,4}}?)\s+_or_(more|less)\b", s):
+        mid = m.group(2) or ""
+        add("gte" if m.group(3) == "more" else "lte", m, int(m.group(1)), since="ago" in mid)
+    for m in re.finditer(r"\b(?:is|are|was|were)?\s*(?P<neg>not\s+)?(?:one|none|any)\s+of\b[^" + _PE + r"]*?" + _PH + r"l(\d+)" + _PE, s):
+        word = re.search(r"\b(one|none|any)\s+of", m.group(0)).group(1)
+        idx = int(m.group(2))
+        if "contain" in s[: m.start()][-40:] or word == "any":
+            continue  # handled by contains_any below
+        op = "not_in" if (word == "none") != bool(m.group("neg")) else "in"
+        add(op, m, lst=idx)
+    for m in re.finditer(
+        r"\b(?:contains?|includes?|has|mentions?)\b[^" + _PE + r"]*?" + _PH + r"l(\d+)" + _PE, s
+    ):
+        add("contains_any", m, lst=int(m.group(1)))
+    for m in re.finditer(
+        r"\b(?:is\s+not\s+equal\s+to|is\s+something\s+other\s+than|does\s+not\s+equal|doesn't\s+equal|is\s+not\s+the\s+same\s+as|is\s+other\s+than)\s+(?P<v>.+)$",
+        s,
+    ):
+        add("neq", m, raw=m.group("v"))
+    for m in re.finditer(r"\b(?:is\s+equal\s+to|equals|is\s+exactly|is\s+set\s+to|is\s+the\s+same\s+as)\s+(?P<v>.+)$", s):
+        add("eq", m, raw=m.group("v"))
+    if not cands:
+        # plain "is V" / "was V" with an explicit typed value at the end
+        m = re.search(
+            rf"\b(?:is|was|are|were|equal)\s+(?P<v>(?:the\s+(?:number|string)\s+)?(?:-?\d+|true|false|null|{_PH}q\d+{_PE}))\s*$",
+            s,
+        )
+        if m:
+            add("eq", m, raw=m.group("v"))
+    if not cands:
+        return None
+    # Prefer is_missing/in/contains, else the right-most numeric comparator.
+    cands.sort(key=lambda c: (c.span[0], c.span[1]))
+    return cands[-1]
+
+
+def _parse_scalar(raw: str, store: Store, fact: str) -> Any:
+    raw = raw.strip().rstrip(".,;")
+    m = re.fullmatch(rf"the\s+string\s+{_PH}q(\d+){_PE}", raw)
+    if m:
+        return store.quotes[int(m.group(1))]
+    m = re.fullmatch(rf"{_PH}q(\d+){_PE}", raw)
+    if m:
+        return store.quotes[int(m.group(1))]
+    m = re.fullmatch(r"(?:the\s+number\s+)?(-?\d+)(?:\s+(?:taka|tk|minutes?|days?|percent))?", raw)
+    if m:
+        return int(m.group(1))
+    if raw in ("true", "the boolean true"):
+        return True
+    if raw in ("false", "the boolean false"):
+        return False
+    if raw in ("null", "the value null"):
+        return None
+    ev = enum_value(fact, raw)
+    if ev is not None:
+        return ev
+    raise GrammarError(f"cannot read value {raw!r} for {fact}")
+
+
+_ENUM_PARAPHRASE: dict[str, tuple[tuple[str, str], ...]] = {
+    "event.customer.segment": (
+        (r"students?", "STUDENT"),
+        (r"salaried(?:\s+(?:customers?|people|workers?|employees?))?", "SALARIED"),
+        (r"business(?:es)?(?:\s+(?:customers?|accounts?|owners?))?", "BUSINESS"),
+        (r"elderly(?:\s+(?:customers?|people))?", "ELDERLY"),
+        (r"expat[\s_-]famil(?:y|ies)(?:\s+customers?)?", "EXPAT_FAMILY"),
+        (r"general(?:\s+(?:customers?|public))?", "GENERAL"),
+    ),
+    "event.customer.age_band": (
+        (r"18\s*(?:-|to)\s*25", "18-25"),
+        (r"26\s*(?:-|to)\s*35", "26-35"),
+        (r"36\s*(?:-|to)\s*45", "36-45"),
+        (r"46\s*(?:-|to)\s*59", "46-59"),
+        (r"60\s*(?:\+|_or_more|plus)", "60+"),
+    ),
+    "event.rail": (
+        (r"rtgs", "RTGS"),
+        (r"npsb", "NPSB"),
+        (r"beftn", "BEFTN"),
+        (r"internal(?:ly)?(?:\s+(?:one|transfer|payment))?|within\s+the\s+(?:same\s+)?bank|inside\s+the\s+bank", "INTERNAL"),
+    ),
+    "event.entry_mode": (
+        (r"online", "ONLINE"),
+        (r"pos|point\s+of\s+sale|in\s+person|in\s+store|at\s+a\s+(?:shop|store|terminal)", "POS"),
+    ),
+    "event.verdict": ((r"fraud(?:ulent)?", "FRAUD"), (r"legit(?:imate)?", "LEGIT")),
+}
+
+
+def enum_value(fact: str, raw: str) -> str | None:
+    raw = re.sub(r"^(?:an?\s+|the\s+)", "", raw.strip())
+    if fact == "event.type":
+        t = types_in(raw)
+        if len(t) == 1 and re.fullmatch(rf"(?:an?\s+)?(?:{_TYPE_ALT})", raw):
+            return t[0]
+        up = raw.upper().replace(" ", "_")
+        return up if up in ENUM_VALUES["event.type"] else None
+    for pat, val in _ENUM_PARAPHRASE.get(fact, ()):
+        if re.fullmatch(pat, raw):
+            return val
+    if fact in ENUM_VALUES:
+        up = raw.upper()
+        if up in ENUM_VALUES[fact]:
+            return up
+    return None
+
+
