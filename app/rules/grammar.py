@@ -220,3 +220,117 @@ def _clean_condition(p: str) -> str:
     return p
 
 
+# ============================================================ 3. protections
+
+_TYPE_ALT = "|".join(f"(?:{pat})" for pat, _ in EVENT_TYPE_WORDS)
+_TYPE_ONE = rf"(?:an?\s+)?(?:{_TYPE_ALT})"
+_TYPE_LIST_RE = re.compile(
+    rf"\b{_TYPE_ONE}(?:\s*,\s*(?:or\s+|and\s+)?{_TYPE_ONE}|\s+(?:or|and)\s+{_TYPE_ONE})+\b"
+)
+
+
+def types_in(text: str) -> list[str]:
+    found: list[tuple[int, str]] = []
+    taken: list[tuple[int, int]] = []
+    for pat, code in EVENT_TYPE_WORDS:
+        for m in re.finditer(rf"\b(?:{pat})\b", text):
+            if any(a <= m.start() < b for a, b in taken):
+                continue
+            taken.append(m.span())
+            found.append((m.start(), code))
+    found.sort()
+    out: list[str] = []
+    for _, c in found:
+        if c not in out:
+            out.append(c)
+    return out
+
+
+_VERBS = (
+    (r"logged\s+in|tried\s+to\s+log\s+in|made\s+(?:a\s+)?log-?ins?", "LOGIN"),
+    (r"(?:made|sent)\s+(?:a\s+|any\s+)?transfers?|transferred(?:\s+money)?", "TRANSFER"),
+    (r"cashed\s+out|made\s+(?:a\s+|any\s+)?(?:mfs\s+)?cash-?outs?", "MFS_CASHOUT"),
+    (r"made\s+(?:a\s+|any\s+)?card\s+payments?|paid\s+by\s+card", "CARD_TXN"),
+    (r"paid\s+(?:a\s+)?bills?|made\s+(?:a\s+|any\s+)?bill\s+payments?", "BILL_PAY"),
+)
+_VERB_ALT = "|".join(f"(?:{v})" for v, _ in _VERBS)
+_VERB_LIST_RE = re.compile(rf"\b(?:{_VERB_ALT})(?:\s*,\s*(?:or\s+|and\s+)?(?:{_VERB_ALT})|\s+(?:or|and)\s+(?:{_VERB_ALT}))+\b")
+
+
+def _verb_types(text: str) -> list[str]:
+    return [code for pat, code in _VERBS if re.search(pat, text)]
+
+
+# Values that may appear in spoken lists (quoted, numbers, booleans, enums).
+_ENUM_WORDS = (
+    r"rtgs|npsb|beftn|internal|online|pos|point\s+of\s+sale|fraud|legit|legitimate|students?|salaried|"
+    r"business(?:es)?|elderly|expat[\s_]famil(?:y|ies)|general|18-25|26-35|36-45|46-59|60\+|"
+    + _TYPE_ALT
+)
+_VALUE_ITEM = (
+    rf"(?:the\s+(?:number|string)\s+)?(?:{_PH}q\d+{_PE}|-?\d+|true|false|null|(?:{_ENUM_WORDS}))"
+)
+_VALUE_LIST_RE = re.compile(
+    rf"(?P<cue>\b(?:is\s+|are\s+|was\s+)?(?:not\s+)?(?:one|none|any)\s+of(?:\s+(?:these|the\s+following|this))?"
+    rf"(?:\s+(?:values?|words?|strings?|texts?|categories|countries|options|items|things))?(?:\s*ignoring_case)?"
+    rf"(?:\s*ignoring_case)?\s*:?\s*)"
+    rf"(?P<items>{_VALUE_ITEM}(?:\s*,\s*(?:and\s+|or\s+)?{_VALUE_ITEM}|\s+(?:and|or)\s+{_VALUE_ITEM})*)"
+)
+_EMPTY_VALUES_RE = re.compile(
+    r"\b(?P<neg>is\s+none|none|is\s+one|one|any)\s+of\s+an\s+empty\s+list(?:\s+of\s+(?:values|words|strings|items))?"
+    r"(?:\s*,?\s*which\s+is\s+(?:never|always)\s+true)?"
+)
+_EMPTY_ALL_RE = re.compile(
+    r"\ball\s+(?:of\s+)?an\s+empty\s+list\s+of\s+conditions(?:\s+(?:are|is)\s+(?:met|true))?"
+    r"(?:\s*,?\s*which\s+is\s+always\s+true)?"
+)
+_EMPTY_ANY_RE = re.compile(
+    r"\b(?:any|at\s+least)\s+(?:one\s+)?(?:of\s+)?an\s+empty\s+list\s+of\s+conditions(?:\s+(?:is|are)\s+(?:met|true))?"
+    r"(?:\s*,?\s*which\s+is\s+never\s+true)?"
+)
+
+
+def protect(s: str, store: Store) -> str:
+    # Parentheticals carry descriptions ("(transfers, MFS cash-outs, ...)").
+    s = re.sub(r"\(([^()]*)\)", lambda m: store.add("p", m.group(1)), s)
+    s = _EMPTY_ALL_RE.sub(f" {_PH}eall{_PE} ", s)
+    s = _EMPTY_ANY_RE.sub(f" {_PH}eany{_PE} ", s)
+
+    def _empty_vals(m: re.Match) -> str:
+        cue = m.group("neg")
+        word = "none of" if cue.endswith("none") else ("any of" if cue == "any" else "one of")
+        return f" {word} " + store.add("l", [])
+
+    s = _EMPTY_VALUES_RE.sub(_empty_vals, s)
+    # Threshold phrases that contain "or".
+    s = re.sub(r"\bmissing\s+or\s+null\b", "missing_or_null", s)
+    s = re.sub(r"\bnull\s+or\s+missing\b", "missing_or_null", s)
+    s = re.sub(r"\s+or\s+(more|greater|higher|above|longer|later|over)\b", " _or_more", s)
+    s = re.sub(r"\s+or\s+(less|fewer|lower|below|shorter|earlier|under|sooner)\b", " _or_less", s)
+    s = re.sub(r"\b(\d+)\s+and\s+(?:over|above|up)\b", r"\1 _or_more", s)
+
+    def _vl(m: re.Match) -> str:
+        items = re.split(r"\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+", m.group("items").strip())
+        cue = re.sub(r"[,:]", " ", m.group("cue"))
+        return cue + store.add("l", [i.strip() for i in items if i.strip()])
+
+    s = re.sub(r"\s*,?\s*\bignoring\s+(?:the\s+)?(?:upper\s+and\s+lower\s+)?case\b\s*,?", " ignoring_case ", s)
+    s = _VALUE_LIST_RE.sub(_vl, s)
+    # current-inclusion remarks are often set off by commas
+    s = re.sub(
+        r"\s*,?\s*\b(?:including|counting|plus|together\s+with)\s+(?:this|the\s+current|the\s+present)(?:\s+(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment))?(?:\s+(?:too|as\s+well|itself))?\b\s*,?",
+        " _inc_ ",
+        s,
+    )
+    s = re.sub(
+        r"\s*,?\s*\b(?:with\s+)?(?:this|the\s+current)\s+(?:one|event|payment|transaction|transfer)\s+(?:included|counted|also\s+counts|counts\s+too|counts\s+as\s+well)\b\s*,?",
+        " _inc_ ",
+        s,
+    )
+    s = re.sub(r"\s*,?\s*\b(?:with\s+)?both\s+ends\s+(?:of\s+the\s+window\s+)?included\b\s*,?", " ", s)
+    s = _TYPE_LIST_RE.sub(lambda m: store.add("t", frozenset(types_in(m.group(0)))), s)
+    s = _VERB_LIST_RE.sub(lambda m: store.add("t", frozenset(_verb_types(m.group(0)))), s)
+    s = re.sub(r"\s+", " ", s).strip()
+    return s
+
+
