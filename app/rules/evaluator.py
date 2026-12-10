@@ -12,18 +12,7 @@ from .ast import All, AnyOf, CompiledRule, CompiledRuleset, Condition, Leaf, Not
 from .operators import apply_operator
 from .semantics import UNKNOWN_PREFIX, is_echoable, is_known_fact
 
-try:  # Shared contract owned by T1; fall back to an identical local shape.
-    from app.contracts import RuleResult  # type: ignore
-except Exception:  # pragma: no cover - only until app/contracts.py is merged
-
-    @dataclass
-    class RuleResult:  # type: ignore[no-redef]
-        decision: str
-        reason_codes: list[str]
-        matched_rules: list[str]
-        freeze_requested: bool
-        facts: dict[str, Any]
-
+from app.contracts import RuleResult
 
 FactResolver = Callable[[str], Any]
 
