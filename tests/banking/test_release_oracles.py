@@ -52,16 +52,16 @@ def assert_money(response, *, decision, reasons, matches, balance, facts):
     }
 
 
-def test_invalid_internal_target_never_enters_history():
+def test_internal_target_is_different_and_invalid_delivery_never_enters_history():
     session_id = uuid4().hex
     with TestClient(create_app()) as client:
         start(client, session_id, ruleset("start"))
         payment = event(session_id, "TRANSFER", 2, amount=40, rail="INTERNAL")
-        payment["counterparty"]["account_id"] = "A-missing"
+        payment["counterparty"]["account_id"] = "A-1"
         for _ in range(2):
             invalid = client.post("/decide", json=payment)
             assert invalid.status_code == 400
-            assert invalid.json() == {"error": "UNKNOWN_ACCOUNT"}
+            assert invalid.json() == {"error": "INVALID_FIELD"}
 
         corrected = deepcopy(payment)
         corrected["counterparty"]["account_id"] = "A-2"

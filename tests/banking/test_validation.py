@@ -207,10 +207,10 @@ def test_rejects_invalid_field_without_mutation_or_consuming_sequence(
 
 @pytest.mark.parametrize(("payee", "error"), [
     ("A-other", "UNKNOWN_ACCOUNT"),
-    ("A-1", None),
+    ("A-1", "INVALID_FIELD"),
     ("A-2", None),
 ])
-def test_internal_target_must_be_a_known_account_in_the_same_session(client, payee, error):
+def test_internal_target_must_be_another_known_account_in_the_same_session(client, payee, error):
     event = make_event("TRANSFER")
     event["rail"] = "INTERNAL"
     event["counterparty"]["account_id"] = payee
