@@ -7,6 +7,7 @@ fastapi==0.121.2
 uvicorn[standard]==0.38.0
 httpx==0.28.1
 httpx2==2.18.1
+# compile-time rule fallback (used only when NIGHT_WATCH_LLM=1); version tested live
 openai==3.66.0
 
 # tests

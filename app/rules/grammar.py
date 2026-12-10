@@ -310,6 +310,15 @@ def protect(s: str, store: Store) -> str:
     s = re.sub(r"\s+or\s+(more|greater|higher|above|longer|later|over)\b", " _or_more", s)
     s = re.sub(r"\s+or\s+(less|fewer|lower|below|shorter|earlier|under|sooner)\b", " _or_less", s)
     s = re.sub(r"\b(\d+)\s+and\s+(?:over|above|up)\b", r"\1 _or_more", s)
+    # "city or district" names one place (home_geo / geo), not two conditions.
+    s = re.sub(r"\b(city|town|district|area)\s*(?:,\s*)?(?:or|/)\s*(?:the\s+)?(?:city|town|district|area)\b", r"\1", s)
+    # A time window set off by commas (", in the 90 minutes before this one,") belongs to
+    # its subject; keep the commas when an outcome or a connective follows.
+    s = re.sub(
+        r"\s*,\s*(" + _WINDOW_RE.pattern + r")\s*,(?!\s*(?:then|hold|decline|approve|and|or|but|either|both)\b)\s*",
+        lambda m: " " + m.group(1) + " ",
+        s,
+    )
 
     def _vl(m: re.Match) -> str:
         items = re.split(r"\s*,\s*(?:and\s+|or\s+)?|\s+(?:and|or)\s+", m.group("items").strip())

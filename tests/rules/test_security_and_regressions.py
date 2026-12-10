@@ -204,3 +204,49 @@ def test_yes_no_statement_never_swallows_another_clause(text):
 
     with pytest.raises(CompilationError):
         _c(text)
+
+
+_HOLD = ", hold it for the analysts as a social engineering scam, and keep checking the rest."
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("If the payment was made from the customer's usual city or district" + _HOLD,
+         {"fact": "txn.geo_is_home", "op": "eq", "value": True}),
+        ("If the payment was made outside the customer's home city or district" + _HOLD,
+         {"fact": "txn.geo_is_home", "op": "eq", "value": False}),
+        ("If it is not the case that the payment was made from the customer's home city or district" + _HOLD,
+         {"not": {"fact": "txn.geo_is_home", "op": "eq", "value": True}}),
+        ("If the city or district where the payment was made is \"Dhaka\"" + _HOLD,
+         {"fact": "event.geo", "op": "eq", "value": "Dhaka"}),
+        ("If the customer's usual city or district is \"Rajshahi\"" + _HOLD,
+         {"fact": "event.customer.home_geo", "op": "eq", "value": "Rajshahi"}),
+    ],
+)
+def test_city_or_district_is_one_place_not_two_conditions(text, expected):
+    cond, outcome, stop = asyncio.run(compile_rule_text(text, use_fallback=False))
+    assert cond.to_dict() == expected
+    assert (outcome.decision, outcome.reason, stop) == ("HOLD", "SOCIAL_ENGINEERING_SCAM", False)
+
+
+_MULE = ", hold it for the analysts as mule activity, and keep checking the rest."
+
+
+@pytest.mark.parametrize(
+    "text,expected",
+    [
+        ("If the sum of earlier transfers from the same account to payees the customer had never paid before, "
+         "in the 90 minutes before this one, is at least 30000 Taka" + _MULE,
+         {"fact": "f.out_new_sum_90m", "op": "gte", "value": 30000}),
+        ("If the number of outgoing payments (transfers, MFS cash-outs, card payments or bill payments) from the same account, "
+         "in the 10 minutes before this one, is at least 2" + _MULE,
+         {"fact": "f.out_count_10m", "op": "gte", "value": 2}),
+        ("If the customer has failed to log in, in the 45 minutes before this event, 2 or more times" + _MULE,
+         {"fact": "f.failed_logins_45m", "op": "gte", "value": 2}),
+    ],
+)
+def test_time_window_between_commas_stays_with_its_subject(text, expected):
+    cond, outcome, stop = asyncio.run(compile_rule_text(text, use_fallback=False))
+    assert cond.to_dict() == expected
+    assert (outcome.decision, outcome.reason, stop) == ("HOLD", "MULE_ACTIVITY", False)

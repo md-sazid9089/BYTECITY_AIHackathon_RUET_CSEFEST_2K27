@@ -31,7 +31,7 @@ The compiler reads the desk's standard wording locally. The model fallback is op
 | `NIGHT_WATCH_LLM_MAX_TOKENS` | Optional OpenAI completion-token cap. Default `4096`. |
 | `NIGHT_WATCH_LLM_REASONING_EFFORT` | Optional provider setting for a compatible reasoning model. Leave unset for the tested model. |
 
-For Anthropic, install the `anthropic` SDK, set `NIGHT_WATCH_LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, and configure `NIGHT_WATCH_LLM_MODEL` if overriding the application's default. The recorded live provider evaluation used OpenAI. Keep credentials in the process environment or host secret store. The service does not load a repository `.env` automatically, and the repository does not ignore that filename by default.
+For Anthropic, install the `anthropic` SDK, set `NIGHT_WATCH_LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, and configure `NIGHT_WATCH_LLM_MODEL` if overriding the application's default. The recorded live provider evaluation used OpenAI. Keep credentials in the process environment or host secret store. The service does not load a repository `.env` automatically. `.env` is git-ignored; [`.env.example`](../.env.example) lists the variables with placeholders. If `openai` is not installed, or any of the first four variables is missing, the fallback stays off without an error and only the built-in reader runs, so check one fallback compile on the host (see below).
 
 Model calls can occur at session start or rules update. The health route and payment evaluator work independently of the provider. Read the [rule engine handoff](T2_HANDOFF.md) for the failure behavior and [live evaluation](RULES_STATUS.md) for prior results.
 
