@@ -1,66 +1,61 @@
-# Night Watch — Deploy notes
+# Deployment and submission
 
-**Owner of deploy itself**: lead (not T3). This file captures the exact runtime contract T3 relies on so that whoever boots the service can get it right first try.
+[Project home](../README.md) · [Verification results](INTEGRATION_AUDIT.md) · [Official requirements, Problem Statement §§4, 12–13](../Night_Watch_Problem_Statement.pdf)
 
-## Start command
+## Runtime
 
-```bash
-uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1
+Use Python 3.12, one Uvicorn worker, and one running instance. All night state and cached responses live in the worker's memory. A restart loses them, and multiple workers or replicas would divide state between processes. Disable automatic reloads, redeploys, and scale-to-zero during evaluation. Configure public HTTPS at the host or its reverse proxy.
+
+| Setting | Value |
+| --- | --- |
+| Build command | `python -m pip install -r requirements.txt` |
+| Start command (POSIX shell) | `python -m uvicorn app.main:app --host 0.0.0.0 --port "$PORT" --workers 1` |
+| Health check | `GET /health` returns status 200 with `{"status":"ok"}` |
+| Instance configuration | One instance with continuous uptime for the evaluation window |
+| Grader timing | Health readiness within 90 seconds of the first call, and each `/decide` response within 8 seconds |
+
+The host normally provides `PORT`. For a manual deployment, set it to the port the proxy forwards to. The verified install uses [`requirements.txt`](../requirements.txt). The [package metadata](../pyproject.toml) declares a different set of versions.
+
+## Optional compile-time model
+
+The compiler reads the desk's standard wording locally. The model fallback is opt-in, and the standard build installs the OpenAI SDK. Set the following environment variables to use OpenAI for rules that the local parser cannot fully interpret.
+
+| Variable | Value |
+| --- | --- |
+| `NIGHT_WATCH_LLM` | Set to `1` to enable fallback. |
+| `NIGHT_WATCH_LLM_PROVIDER` | Set to `openai`. Provider selection defaults to Anthropic. |
+| `NIGHT_WATCH_LLM_MODEL` | Set explicitly for OpenAI. The recorded live tests used `gpt-4.1-mini`. |
+| `OPENAI_API_KEY` | Set through the host's secret store. |
+| `NIGHT_WATCH_COMPILE_BUDGET` | Optional compiler budget in seconds. Default `4.5`. |
+| `NIGHT_WATCH_LLM_CONCURRENCY` | Optional cap on parallel provider calls per event loop. Default `8`. |
+| `NIGHT_WATCH_LLM_MAX_TOKENS` | Optional OpenAI completion-token cap. Default `4096`. |
+| `NIGHT_WATCH_LLM_REASONING_EFFORT` | Optional provider setting for a compatible reasoning model. Leave unset for the tested model. |
+
+For Anthropic, install the `anthropic` SDK, set `NIGHT_WATCH_LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, and configure `NIGHT_WATCH_LLM_MODEL` if overriding the application's default. The recorded live provider evaluation used OpenAI. Keep credentials in the process environment or host secret store. The service does not load a repository `.env` automatically, and the repository does not ignore that filename by default.
+
+Model calls can occur at session start or rules update. The health route and payment evaluator work independently of the provider. Read the [rule engine handoff](T2_HANDOFF.md) for the failure behavior and [live evaluation](RULES_STATUS.md) for prior results.
+
+## Smoke test the public host
+
+Set `BASE_URL` to the deployed HTTPS base URL without a trailing slash. Run the following from outside the deployment environment before the contest freeze.
+
+```sh
+curl -fsS "$BASE_URL/health"
+python scripts/replay_night0.py "$BASE_URL" Night_Watch_Night_0.json --health --runs 3
+python scripts/burst_test.py "$BASE_URL"
 ```
 
-- **One worker** — the service keeps session state in memory (handoff §2.1). Multiple workers would split sessions across processes and break ordering/ledger/duplicate-response-cache.
-- **Bind `0.0.0.0`** so the platform's reverse proxy can reach it; never `127.0.0.1` in production.
-- **Use the platform's `$PORT`**. Don't hard-code 8000 in the start command.
-- Do **not** pass `--reload`. Do **not** pass `--workers N` for `N>1`.
+Expect the exact healthy status and body, seven passing deliveries in each replay, and a passing 30-request burst. The replay and burst create their own sessions. If enabling the fallback, also check that deployment credentials and the selected model are configured, and test one compile that actually exercises the fallback before freezing the release.
 
-## Health
+## Submission checklist
 
-| Property | Value |
-|---|---|
-| Path | `/health` |
-| Method | `GET` |
-| Expected status | `200` |
-| Expected body | `{"status":"ok"}` |
+The Problem Statement calls for the service base URL, a public repository or organizer access to a private repository, and an explanation video. For this round the submission lock is **10 December 2026 at 22:00 Bangladesh time (UTC+06:00)**. The evaluation window ends **12 December 2026 at 22:00 Bangladesh time**. The Problem Statement prohibits commits and redeploys after the lock.
 
-`/health` must not depend on compiled rules, session state, or the LLM compiler fallback. It needs to answer within the platform's health-check timeout even during a cold start (PS allows up to 90 s before the first night begins).
+- [ ] Record the deployed HTTPS base URL and the Git commit running there.
+- [ ] Run the public smoke checks and record the results.
+- [ ] Confirm that the organizer can access the submitted repository. [GitHub repository](https://github.com/md-sazid9089/BYTECITY_AIHackathon_RUET_CSEFEST_2K27)
+- [ ] Record an explanation video. Show the health response, the out-of-order Night 0 wave, and the sequence 6 decision, facts, and balance. Explain how rules are compiled and how a hold affects available balance.
+- [ ] Submit the three links through the organizer's form and confirm receipt.
+- [ ] Keep the running instance available for the evaluation window.
 
-## Region and plan
-
-- **Region**: Singapore (closest common cloud region to Bangladesh for the grader on AWS/Render).
-- **Plan**: starter (always-on; no idle sleep). Rulebook 10.2 and PS §4 both forbid an idle-sleep sleeping host.
-
-## Process guarantees we rely on
-
-- **Single process, no auto-restart in the middle of the night** if avoidable. Session state in memory is lost on restart.
-- **No auto-redeploy from `main` after freeze** (22:00 Bangladesh time). Pin the artifact; disable repo-triggered redeploys for the 48-hour evaluation window (PS §§4, 12).
-- **No scheduled rebuilds / dependency refresh** during evaluation.
-
-## Env vars
-
-- `PORT` — provided by the platform.
-- `PYTHONUNBUFFERED=1` — recommended for log flushing.
-- Any LLM key T2 uses for the compiler fallback (**never committed**, never logged, never put in `README.md` or `.env` in Git). T2 owns this list.
-
-## Reproducible install
-
-```bash
-pip install -r requirements.txt
-```
-
-Pins live in `requirements.txt` at the repo root; T3 added the minimum pins for what we actually import. T1/T2 may add theirs; **please don't unpin ours**.
-
-## Pre-freeze smoke sequence (run from an external host)
-
-```bash
-# 1. Health
-curl -sS https://<base-url>/health
-# -> {"status":"ok"}
-
-# 2. Full Night-0 replay, 3 runs, fresh session_id each time
-python scripts/replay_night0.py https://<base-url> docs/Night_Watch_Night_0.json --health --runs 3
-
-# 3. Concurrency: 30 overlapping TRANSFERs on one 100000-balance account
-python scripts/burst_test.py https://<base-url>
-```
-
-All three should pass before submission. If replay fails on a specific seq, the script already prints the per-seq diff; triage with `docs/INTEGRATION_ISSUES.md`.
+Local checks are recorded in the [verification report](INTEGRATION_AUDIT.md). The hosted URL, organizer access, explanation video, and form receipt are unverified in this repository. GitHub currently reports the repository as private.

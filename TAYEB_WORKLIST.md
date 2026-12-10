@@ -1,10 +1,12 @@
 # Tayeb — Night Watch Worklist
 
+> Historical implementation plan. The banking service is integrated. See the [banking engine](docs/BANKING_STATUS.md) and [local verification](docs/INTEGRATION_AUDIT.md) for current status.
+
 **Role split:** Codex implements the T1 banking backend. Copilot plans against the released Problem Statement (PS), Rule Language (RL), and Night 0 fixture (N0), then independently verifies each phase's behavior and reports defects with reproductions. Tayeb owns the decisions, review, and handoff.
 
 **Scope:** T1 — HTTP/API, validation, per-night state, sequencing/idempotency, ledger, holds, freezes, analyst verdicts, and integration with T2/T3. The shared source of detailed requirements is `NIGHT_WATCH_PARALLEL_ENGINEERING_HANDOFF.md` §3. PS and RL take precedence over that handoff.
 
-**Current repository observation:** the checkout currently contains the handoff and `LICENSE`, but no `app/`, tests, or implementation scaffold. Codex should inspect the live checkout before editing, then create the smallest agreed scaffold if this remains true. Do not assume another owner's modules exist; define stubs only as explicit test doubles and replace them before integration.
+**Starting point when this worklist was written:** the checkout contained the handoff and `LICENSE`. The phases below describe the original implementation and verification sequence.
 
 ## What is already assigned to Tayeb
 

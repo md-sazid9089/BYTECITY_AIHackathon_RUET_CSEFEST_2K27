@@ -1,125 +1,101 @@
 # Night Watch
 
-Byte City AI Hackathon — Mission 01 (RUET CSE Fest 2K27). A real-time, stateful banking rule engine behind one HTTP endpoint (`POST /decide`) plus `GET /health`.
+**Byte City AI Hackathon · Mission 01 · RUET CSE Fest 2K27**
 
-<!-- T1 (banking/HTTP/sessions/ledger) and T2 (rule compile/evaluate) own their own sections of this file. Only the "Feature engine (T3)" section below is owned by T3. -->
+Night Watch is a real-time fraud decision service for the fictional Byte City Bank. It compiles the risk desk's English rules, processes each night's events in sequence even when deliveries arrive out of order, and returns a decision with the matched rules, facts, and resulting balance. The challenge uses synthetic data.
 
-## Feature engine (T3)
+## Quick start
 
-> Full handoff reference for integrators: [`docs/T3_HANDOFF.md`](docs/T3_HANDOFF.md).
+From the repository root, create and activate a virtual environment with **Python 3.12**.
 
-The feature engine answers "what does this past tell us about the current event" with a fixed, PDF-defined vocabulary. T2's rule evaluator calls it for every fact it needs; the result dictionary is also what the service echoes back under `facts` in a money-event response.
+| Platform | Create and activate |
+| --- | --- |
+| macOS or Linux | `python3.12 -m venv .venv` then `source .venv/bin/activate` |
+| Windows PowerShell | `py -3.12 -m venv .venv` then `.\.venv\Scripts\Activate.ps1` |
 
-### Purpose
+Install the verified dependency set and start the API in that environment.
 
-Night Watch's rules reference three families of facts: 36 event paths on the current event, 8 built-in facts derived from the event and session, and 49 historical features over the night's processed events. T3 implements the last two families and exposes all three through a single resolver, so T2's evaluator doesn't need to know how any of them are computed.
-
-### Public API
-
-```python
-from app.features import resolve_fact, is_known_fact, KEYWORDS
-
-resolve_fact("f.out_sum_30m", ctx)   # -> int | bool | str | None
-is_known_fact("f.out_count_60m")     # -> False  (name not defined; see KEYWORDS for the full list)
-KEYWORDS["counterparty.is_new"]      # "True iff counterparty.first_seen is null (TRANSFER only)."
+```sh
+python -m pip install -r requirements.txt
+python -m uvicorn app.main:app --host 127.0.0.1 --port 8000 --workers 1
 ```
 
-`ctx` is the frozen `FactContext` from `app/contracts.py` (T1's shared type). Every function is pure: no I/O, no global mutable state, never mutates `ctx.event` or `ctx.history`. Unknown keywords return `None` and never raise.
+In a second terminal, activate the same environment and replay the official practice night.
 
-### Design: one generic aggregator, table-driven
+```sh
+python scripts/replay_night0.py http://127.0.0.1:8000 Night_Watch_Night_0.json --health --runs 3
+```
 
-`app/features/registry.py` encodes the 49 historical features as pure `FeatureSpec` rows (aggregator kind, event-type set, shared key, window in minutes, filter, aggregated field, INC flag). `app/features/aggregations.py` has exactly one aggregator that reads a spec and runs it. The six aggregator kinds and their empty defaults:
+The replay checks `GET /health`, sends sequence 4 just ahead of 3, and compares all seven responses per run with the fixture. At sequence 6, the updated rule `R-ATO-03` returns `HOLD` for `ACCOUNT_TAKEOVER` and leaves an available balance of **65,000 Taka**. The four reported facts show a SIM swap 15 minutes earlier, a new counterparty, zero outgoing attempts in 10 minutes, and two failed logins in 45 minutes.
 
-| Aggregator | Reads | Empty value |
-|---|---|---|
-| `count` | matching events | `0` |
-| `sum` | `amount` on matching events, skipping missing | `0` |
-| `max` | `amount` on matching events | `null` |
-| `distinct` | `field` value on matching events, strict `(type, value)` identity | `0` |
-| `latest` | `field` on the latest qualifying event (by `ts`); missing/null stays missing, `""` is present | `null` |
-| `mins_since` | floor minutes from the latest qualifying event's `ts` to the current event's `ts` | `null` |
+## API
 
-Windowing and keys follow the PDF exactly:
+| Method | Path | Input | Success response |
+| --- | --- | --- | --- |
+| `GET` | `/health` | None | `200 {"status":"ok"}` |
+| `POST` | `/decide` | One JSON event | `200` with an acknowledgment or a money decision |
 
-- A past event qualifies for a `W`-minute window iff its `ts` is in `[t − W·60s, t]`, inclusive at both ends, compared in exact seconds (never rounded).
-- A past event matches the current one on a key iff `past[key] == current[key]` with strict typed equality: `True` and `1` are never equal, `"1"` and `1` are never equal.
-- If the current event has no value at the key, the result is `null` (not the aggregator's empty default).
-- "Earlier" means `ctx.history` only; six features carry the INC flag (`f.agents_90m`, `f.card_max_120m`, `f.cp_senders_30m`, `f.out_sum_30m_inc`, `f.senders_15m`, `f.senders_to_cp_60m`) and additionally include the current event when it independently qualifies.
+Every event includes `session_id`, `seq`, `type`, `ts`, and `received_at`. A night begins with `SESSION_START` at sequence 1 and ends with `SESSION_END`. Use a fresh session ID for each run and timestamps with the Dhaka offset `+06:00`. Money decisions include the reason codes, matched rule IDs, actions, available balance, and explanation. Events that reach the rule engine also return the relevant built-in and historical facts.
 
-### Built-in facts
+See the full request example, event fields, response shapes, and error codes in the [API reference](docs/API.md).
 
-`app/features/builtin.py` implements the 8 PDF built-ins. Each returns `None` on event types the PDF says it doesn't apply to:
+## How it works
 
-| Keyword | Where it applies |
-|---|---|
-| `account.balance` | OUT only — passes through `ctx.available_balance` |
-| `txn.hour` | OUT only — hour (0-23) of event `ts`, which is already Dhaka-local |
-| `txn.geo_is_home` | TRANSFER / MFS_CASHOUT only — exact string match `event.geo == event.customer.home_geo` |
-| `txn.amount_pct_of_monthly_avg` | OUT only — `floor(amount × 100 / max(1, avg_monthly_out))` |
-| `counterparty.is_new` | TRANSFER only — `counterparty.first_seen is null` |
-| `counterparty.first_seen_days` | TRANSFER only — `(event date in Dhaka − first_seen date).days`; `null` if `first_seen` is null |
-| `counterparty.confirmed_fraud` | TRANSFER only — `counterparty.account_id in ctx.confirmed_fraud_payees` |
-| `counterparty.mins_since_beneficiary_add` | TRANSFER only — floor minutes since the latest earlier BENEFICIARY_ADD of this customer whose `beneficiary.account_id` equals this transfer's `counterparty.account_id` |
+```mermaid
+flowchart LR
+    HTTP["Validate event"] --> SEQ["Sequence and deduplicate per night"]
+    SEQ --> ROUTE{"Event type"}
+    ROUTE -->|"Start or rules update"| COMPILE["Compile English rules into a typed AST"]
+    ROUTE -->|"Money event"| BANK["Check account and apply decision"]
+    ROUTE -->|"Other event"| ACK["Acknowledge and apply any verdict"]
+    BANK <-->|"Eligible outgoing payments"| RULES["Evaluate rules against session facts"]
+    COMPILE --> COMMIT["Commit outcome and cache response"]
+    BANK --> COMMIT
+    ACK --> COMMIT
+```
 
-### History semantics (shared with T1 / T2)
+- **Banking and delivery.** Each night has its own balances, holds, fraud payees, history, rules, and response cache. The sequencer buffers future events, skips missing slots after the configured wait, and replays duplicate responses without repeating effects. [Banking engine](docs/BANKING_STATUS.md)
+- **Rules.** The built-in compiler converts enabled rules into a typed syntax tree and installs the ruleset atomically. An optional, validated model fallback runs only during compilation. A failed start uses its configured default, and a failed update keeps the prior active rules. Payment evaluation is deterministic and makes zero model calls. [Rule engine](docs/T2_HANDOFF.md)
+- **Facts.** The evaluator looks up 36 event paths, 8 built-in facts, and 49 history features. Rolling windows use event time and include processed attempts such as declines and holds. [Feature engine](docs/T3_HANDOFF.md)
 
-`ctx.history` contains **earlier processed events in seq order**, including attempts that were declined, held, run on a frozen account, or declined for insufficient funds. The aggregator reads `event.ts` (never `received_at`). Invalid, duplicate, skipped, and non-processed events are excluded by T1 before `ctx.history` is built.
+| Path | What it contains |
+| --- | --- |
+| [`app/`](app/) | FastAPI service, validation, sequencing, ledger, rules, and fact registry |
+| [`tests/`](tests/) | Banking, rule, feature, and integration regression coverage |
+| [`scripts/`](scripts/) | Night 0 replay, concurrency checks, integration audit, and registry audit |
+| [`docs/`](docs/) | API reference, component notes, verification evidence, and deployment instructions |
 
-### KEYWORDS for T2's compiler
+## Verification
 
-`app.features.KEYWORDS` is a plain `dict[str, str]` mapping every known keyword (49 features + 8 built-ins + 36 event paths = 93 entries) to a one-line human meaning. T2's compiler uses it to ground English phrases against the official vocabulary. Unknown names in a rule are treated as missing per RL §1.4.
-
-### History-index cache + safety
-
-For a 2000-event history, the naive implementation re-parses every `ts` on every feature call (≈ 70 ms per event across all 49 features). The aggregator keeps a per-history index that:
-
-- buckets events by `type`, pre-parses `ts` to integer seconds once;
-- is stored keyed by `id(history)`, together with a **strong reference to the tuple itself**;
-- is **identity-verified** on every read (`entry[0] is history`); a mismatch forces a rebuild, so `id()` reuse after GC can never return a stale/wrong index;
-- is thread-safe: a module-level `threading.Lock` brackets reads and inserts; builds happen outside the lock;
-- is LRU-bounded (64 entries) so memory stays flat under long operation.
-
-With the cache in place, the same benchmark is **≈ 11.6 ms per event** — well under the 20 ms budget, with correctness unchanged (all differential tests still pass).
-
-### Tests
-
-`tests/features/` contains 156 tests in four files:
-
-| File | What it covers |
-|---|---|
-| `test_features.py` | Night-0 seq 6 facts; window edge; mins_since 59/60/61; INC vs non-INC; distinct with INC; first-card max; threshold filters; `""` memo preservation; strict `True != 1`; cust_amt_60m skipping missing amounts; 10 seeded differential-random cases against a slow reference scanner. |
-| `test_spec_audit.py` | PDF-regression lock: 49/49 features, 8/8 built-ins, 36/36 event paths must match the hand-transcribed RL §2 table byte-for-byte, with a behavioural empty-default check. |
-| `test_adversarial.py` | INC with non-qualifying current; distinct across mixed types `"1"` vs `1` vs `True`; same-timestamp other-entity events; declined/held/frozen/insufficient events in history still counted; non-money events in history are benign; window exactly at night_start; `counterparty.first_seen_days` across midnight; ints `>2**63`; fuzz 1000 random keywords × 15 event types with no raise. |
-| `test_index_cache.py` | Alternating two sessions with identical shape; 300 rounds of forced id reuse + gc; 16 threads × 20 sessions × 200 iterations with no cross-contamination; asyncio alternation; LRU bound. |
-
-### How to run
-
-```bash
-# pinned deps (see requirements.txt, Phase-4 pins)
-pip install -r requirements.txt
-
-# feature-engine tests
-python -m pytest tests/features -q
-
-# PDF-audit printout
-python scripts/audit_registry.py
-
-# benchmark (defaults: 2000 events × 50 accounts)
+```sh
+python -m pytest -q
 python scripts/bench_features.py
-
-# once T1's app/main.py is on the branch:
-uvicorn app.main:app --host 0.0.0.0 --port 8000 --workers 1
-python scripts/replay_night0.py http://localhost:8000 docs/Night_Watch_Night_0.json --health --runs 3
-python scripts/burst_test.py http://localhost:8000
 ```
 
-### Known limitations
+| Check | Verified result |
+| --- | --- |
+| Test suite | 924 passed with no provider credentials and mocked provider tests |
+| Local HTTP replay | All 7 Night 0 deliveries passed in each of 3 runs |
+| Local HTTP integration audit | 39 passed, including 16 concurrent Night 0 sessions |
+| Concurrent debit burst | 30 requests, 20 approvals and 10 declines, with balances applied in sequence |
+| Keyword audit | 49/49 history features, 8/8 built-ins, and 36/36 event paths matched |
 
-- **Latest-by-ts tie-breaking is unspecified**. For `latest` and `mins_since` when multiple qualifying events share the same `ts`, we pick the last seen in the bucket's history order (equivalently: the last one by seq, since valid streams have monotonic ts). The PDF does not define a tie-breaker; if the grader clarifies, change it in one place in `aggregations.run`.
-- **Multiple-rule-match decision aggregation lives in T2**, not here. The feature engine does not know or care which rule won.
-- **`ctx.history` is trusted** to be in seq order (handoff §2.3). We don't re-sort.
-- **Compiler fact-name set is dual-sourced** today: `app/rules/semantics.py` has its own `FEATURE_NAMES / BUILTINS / EVENT_PATHS` sets that happen to match T3's exactly. If the two drift, T2 would list facts T3 can't resolve or vice versa. See `docs/INTEGRATION_ISSUES.md` T2-1 for the fix (import T3's registry in T2's semantics module).
+The [verification record](docs/INTEGRATION_AUDIT.md) includes the exact commands and test conditions.
 
-### AI tools used
+## Deployment and scope
 
-Claude (code generation and review); all code reviewed by the team.
+Run a single worker and one instance behind public HTTPS. Sessions live in process memory, so a restart loses active state and stored responses. The built-in rule compiler works without credentials. The [deployment guide](docs/DEPLOY_NOTES.md) covers optional model configuration, hosted smoke tests, and submission requirements.
+
+When several rules match, the strictest decision wins. The first analyst verdict settles an open hold. These are implementation choices for cases the supplied material leaves open. See [integration notes](docs/INTEGRATION_ISSUES.md) for the complete list and compiler limitations.
+
+## Team and references
+
+| Contributor | Workstream |
+| --- | --- |
+| Tayeb | Banking API, sequencing, session state, and ledger |
+| Samprity Haque | Natural-language compiler, rule evaluator, and optional model fallback |
+| Syed Mohammed Sazid Ullah | Fact registry, feature engine, and replay tooling |
+
+Development used Codex and GitHub Copilot for banking implementation and verification, and Claude for feature-engine implementation and review. [Banking worklist](TAYEB_WORKLIST.md) · [Feature-engine handoff](docs/T3_HANDOFF.md)
+
+[Problem Statement](Night_Watch_Problem_Statement.pdf) · [Rule Language](Night_Watch_Rule_Language.pdf) · [Official Night 0 fixture](Night_Watch_Night_0.json) · [MIT License](LICENSE)
