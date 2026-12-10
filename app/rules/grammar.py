@@ -143,7 +143,7 @@ def _decision_word(v: str) -> str:
     return "DECLINE"
 
 
-def extract_outcome(s: str) -> tuple[Outcome, bool, str]:
+def extract_outcome(s: str, *, need_condition: bool = True) -> tuple[Outcome, bool, str]:
     """Return (outcome, stop, condition_text) for a normalised rule text."""
     spans: list[tuple[int, int]] = []
 
@@ -186,6 +186,8 @@ def extract_outcome(s: str) -> tuple[Outcome, bool, str]:
     stop = bool(st)
     spans += [m.span() for m in st + sf]
     spans += [m.span() for m in _FILLERS.finditer(s)]
+    if not need_condition:
+        return Outcome(decision, reason, freeze), stop, ""
 
     # Cut every outcome span out, then keep the one substantive remainder.
     chars = list(s)
@@ -1165,6 +1167,36 @@ def _leaf_from_cmp(fact: str, cmp: _Cmp, store: Store, kind: str) -> Leaf:
 
 
 # ============================================================ entry point
+
+
+@dataclass(frozen=True)
+class RuleHints:
+    """Facts read straight from the text, used to cross-check model output."""
+
+    outcome: Outcome | None
+    stop: bool | None
+    quotes: tuple[str, ...]
+    numbers: frozenset[int]
+
+
+_NUMBER_RE = re.compile(r"(?<![\w.])-?\d[\d,]*(?![\w.]\d)")
+
+
+def rule_hints(text: str) -> RuleHints:
+    store = Store()
+    s = normalize(text, store)
+    try:
+        outcome, stop, _ = extract_outcome(s, need_condition=False)
+    except GrammarError:
+        outcome, stop = None, None
+    bare = re.sub(_PH + r"\w+" + _PE, " ", s)
+    numbers = set()
+    for m in _NUMBER_RE.finditer(bare):
+        digits = m.group(0).replace(",", "")
+        if digits.lstrip("-").isdigit():
+            numbers.add(int(digits))
+            numbers.add(abs(int(digits)))
+    return RuleHints(outcome, stop, tuple(store.quotes), frozenset(numbers))
 
 
 def parse_rule_text(text: str) -> ParseReport:
