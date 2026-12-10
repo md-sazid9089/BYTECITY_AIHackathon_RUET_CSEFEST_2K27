@@ -110,40 +110,47 @@ def _semaphore() -> asyncio.Semaphore:
 
 async def _call_fallback(text: str, deadline: float, grammar_condition: Condition | None):
     """Ask the provider within the deadline; at most MAX_ATTEMPTS calls.
-    Returns a cross-checked (condition, outcome, stop) or None."""
+    Returns (cross-checked (condition, outcome, stop) or None, status) where
+    status is "ok", "rejected" (the provider answered, the answer was unusable)
+    or "unavailable" (timeout, outage, auth, no time left)."""
     from . import llm_fallback
 
     loop = asyncio.get_running_loop()
     structured = True
+    status = "unavailable"
     for attempt in range(1, MAX_ATTEMPTS + 1):
         remaining = deadline - loop.time() - HEADROOM_S
         if remaining < MIN_CALL_S:
             log.warning("compiler fallback skipped: %.2fs left", remaining)
-            return None
+            return None, status
         try:
             async with _semaphore():
                 remaining = deadline - loop.time() - HEADROOM_S
                 if remaining < MIN_CALL_S:
-                    return None
+                    return None, status
                 cand = await asyncio.wait_for(
                     llm_fallback.translate(text, timeout=remaining, structured=structured), remaining
                 )
-            llm_fallback.cross_check(text, *cand, grammar_condition=grammar_condition)
-            return cand
+            cond, outcome, stop = cand
+            cond = llm_fallback.normalize_candidate(text, cond)
+            llm_fallback.cross_check(text, cond, outcome, stop, grammar_condition=grammar_condition)
+            return (cond, outcome, stop), "ok"
         except asyncio.TimeoutError:
             log.warning("compiler fallback timed out (attempt %d)", attempt)
-            return None  # no time left for another try
+            return None, "unavailable"  # no time left for another try
         except Exception as exc:  # provider, JSON or validation trouble
-            status = getattr(exc, "status_code", None)
-            if structured and status == 400:
+            answered = isinstance(exc, (llm_fallback.CandidateRejected, llm_fallback.ProviderError, ValueError))
+            status = "rejected" if answered else "unavailable"
+            http_status = getattr(exc, "status_code", None)
+            if structured and http_status == 400:
                 structured = False  # schema refused: retry as plain JSON
                 log.warning("structured output refused, retrying as plain JSON")
                 continue
             log.warning("compiler fallback failed (attempt %d): %s: %s", attempt, type(exc).__name__, exc)
             if not llm_fallback.is_retryable(exc):
-                return None
+                return None, status
             await asyncio.sleep(min(RETRY_PAUSE_S, max(0.0, deadline - loop.time())))
-    return None
+    return None, status
 
 
 async def _compile_uncached(text: str, use_fallback: bool, deadline: float):
@@ -159,13 +166,14 @@ async def _compile_uncached(text: str, use_fallback: bool, deadline: float):
         result = (report.condition, report.outcome, report.stop)
     else:
         fb = None
+        fb_status = "unavailable"
         fallback_on = False
         if use_fallback:
             from . import llm_fallback
 
             fallback_on = llm_fallback.available()
             if fallback_on:
-                fb = await _call_fallback(text, deadline, report.condition if report else None)
+                fb, fb_status = await _call_fallback(text, deadline, report.condition if report else None)
         if fb is not None:
             result = fb
         elif report is not None:
@@ -173,7 +181,9 @@ async def _compile_uncached(text: str, use_fallback: bool, deadline: float):
             # match; it reads as missing per RL §1.6 item 5.
             log.info("rule compiled with unmatched phrases %s", report.uncertain)
             result = (report.condition, report.outcome, report.stop)
-            cacheable = not fallback_on  # a later provider success may improve it
+            # Keep it when the provider answered and was overruled; retry later
+            # only if the provider was unreachable (it may do better next time).
+            cacheable = (not fallback_on) or fb_status == "rejected"
         else:
             raise CompilationError(str(grammar_error))
 
