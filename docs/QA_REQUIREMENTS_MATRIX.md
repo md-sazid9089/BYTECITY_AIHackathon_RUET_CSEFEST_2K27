@@ -38,8 +38,8 @@ Candidate application and test revision **88fc20735a42989d3204cc276a5f5a3c44ca83
 | --- | --- | --- |
 | Clean, reproducible production install | All direct pins found on PyPI. Clean requirements install, pip check, package metadata preparation and 966 pytest passes | Pass locally |
 | HTTPS health within 90 s, /decide within 8 s | Warm public health 155 ms, replay max 412.1 ms, 30-request burst max 450.0 ms, gap probe 1.585 s | Sampled pass. Cold start and uptime remain unverified |
-| Final artifact matches GitHub main | Application candidate passed locally. Public self-target response shows the production fix was absent at verification time | Blocked pending owner-controlled deploy and live SHA verification |
-| Render versions, runtime configuration, resources and freeze | One worker and one instance documented. Actual SHA, installed dependencies, deployed start command, worker count, instance plan, secret presence and Auto-Deploy Off need owner evidence | Unverified |
+| Final artifact matches GitHub main | 21:35 BDT, Render API: live deploy **3b2a6e2**, the GitHub main HEAD. 946 local tests pass on 3b2a6e2. Public INTERNAL self-target returns exact 400 INVALID_FIELD, does not consume the sequence and leaves the balance unchanged | Pass |
+| Render versions, runtime configuration, resources and freeze | Render API: build `pip install -r requirements.txt`, start `uvicorn … --workers 1`, 1 instance, Singapore, health check /health, OPENAI_API_KEY and NIGHT_WATCH_LLM* present (names only checked), **Auto-Deploy set to Off at 21:40 BDT**. Plan is **free**: idle spin-down risks cold starts over 8 s and loss of in-memory sessions during evaluation | Pass, with free-plan risk |
 | Submission package and availability | Public HTTPS reachable. Repository private. Organizer access, video, form receipt and service continuity through the evaluation window lack evidence | Unverified |
 
 [Problem Statement §§12–13](../Night_Watch_Problem_Statement.pdf) · [Deploy notes](DEPLOY_NOTES.md)

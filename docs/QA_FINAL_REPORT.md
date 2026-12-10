@@ -1,13 +1,28 @@
 # Night Watch final release audit
 
-**NO GO at the last production check.** The corrected candidate passed local regression. The public service passed Night 0 and the integration suite, but it accepted an invalid INTERNAL self-transfer and raised the available balance from 5,000 to 5,040. The Render owner must deploy the corrected artifact before lock and confirm the live SHA and configuration. [Public health endpoint](https://night-watch-lujh.onrender.com/health)
+**CONDITIONAL GO at the final production check (21:45 BDT).** Render's live deploy is **3b2a6e2**, the GitHub main HEAD, and it now rejects the INTERNAL self-transfer with exact 400 INVALID_FIELD. The remaining condition is the free hosting plan: an idle spin-down can make the first request exceed 8 s and drops in-memory sessions. [Public health endpoint](https://night-watch-lujh.onrender.com/health)
+
+## Final production verification, 21:35–21:45 BDT
+
+| Check | Result on 3b2a6e2 |
+| --- | --- |
+| Render live deploy SHA | **3b2a6e2**, equal to origin/main HEAD |
+| Render configuration | Build `pip install -r requirements.txt`, start `uvicorn app.main:app --host 0.0.0.0 --port $PORT --workers 1`, 1 instance, Singapore, /health check, OPENAI_API_KEY and NIGHT_WATCH_LLM* present (names only). **Auto-Deploy set to Off** at 21:40 BDT, so later pushes to main no longer redeploy |
+| Full local pytest at 3b2a6e2 | **946 passed** (excludes the 20 offline OpenAI SDK tests and live provider tests) |
+| Public Night 0 replay | **2/2 fresh sessions PASS**, every status, decision, reason, matched rule, action, balance and fact. Slowest delivery 1.89 s (RULES_UPDATE) |
+| Public 30-request burst | **PASS**: 20 APPROVE, 10 INSUFFICIENT_FUNDS, no negative balance, slowest 1.73 s |
+| Public integration audit | **36/37**. The one failure is the harness bound `elapsed < 2.5 s` on the gap check, which assumes localhost. Two direct probes: 200 with balance 99,800 after 1.75 s and 2.39 s (1.5 s gap plus 0.7–0.8 s round trip), then late seq 3 returned 409 STALE_SEQ. Behavior correct |
+| Public INTERNAL self-target | **400 INVALID_FIELD**. The same seq then accepted a valid transfer, balance 5,000 → 4,999. No ledger change from the rejected request |
+| HTTPS /health | 200 `{"status":"ok"}` |
+
+Open risk: the service is on Render's **free** plan. After about 15 minutes without traffic it sleeps. Waking can take well over the 8 s limit, and sessions held in memory are lost. Moving to a paid instance removes both risks and needs the account owner's billing. The other release gates below are unchanged.
 
 ## Source and artifact
 
 - Audited application, dependencies and tests at **88fc20735a42989d3204cc276a5f5a3c44ca83b0**. This report accompanies that revision. The audit began on GitHub main **f0efc3e9b87b6e88a4bb2ebe11b5032dc52e2408**.
 - T1's integration commit **1385081** is on main and has the same Git tree as split tip **511cd5c**. The older T1 contract commit **ba673cb** has equivalent contract contents on main. T2 tip **0570efa** and T3 tip **94fc552** are on main. **21ff761** is an ancestor and both QA document blobs matched that commit at audit start.
 - The reflog showed prior branch switching. The audit ran in an isolated worktree and preserved five uncommitted changes in the original main checkout. Main advanced seven commits to 214c45b during verification. The candidate incorporates them and the combined suite was rerun.
-- **Actual deployed SHA and installed dependencies remain unverified.** Public HTTP establishes behavior only. The service is in a teammate's Render account. The previous report's deployed SHA is historical.
+- The deployed SHA is now verified from the Render API, above. Installed package versions on Render were not read directly. Render builds from the pinned requirements.txt, which passed in a clean local install.
 
 ## Repairs
 
