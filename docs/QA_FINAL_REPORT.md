@@ -1,78 +1,46 @@
-# Night Watch — QA Final Report
+# Night Watch final release audit
 
-**Audited commit**: `d52b600` (branch `main`, rebased into `feature/features-dashboard`).
-**Scope of this audit**: full product (T1 banking/HTTP/ledger, T2 compiler/evaluator, T3 features). **Scope of applied fixes**: T3 code only (`app/features/`, `tests/features/`), per standing session rule. All T1/T2 findings below are documented for their owners, not patched by this audit.
-**Method**: 904-test local suite, T1's own `scripts/audit_integration.py` (39 black-box HTTP checks) run against a locally started `uvicorn app.main:app`, T3's `replay_night0.py` / `burst_test.py`, and targeted adversarial probes (NaN, >2⁶³ ints, self-transfer, exact-duplicate idempotency) not obviously covered by name in the existing suites.
+**NO GO at the last production check.** The corrected candidate passed local regression. The public service passed Night 0 and the integration suite, but it accepted an invalid INTERNAL self-transfer and raised the available balance from 5,000 to 5,040. The Render owner must deploy the corrected artifact before lock and confirm the live SHA and configuration. [Public health endpoint](https://night-watch-lujh.onrender.com/health)
 
----
+## Source and artifact
 
-## Results summary
+- Audited application, dependencies and tests at **88fc20735a42989d3204cc276a5f5a3c44ca83b0**. This report accompanies that revision. The audit began on GitHub main **f0efc3e9b87b6e88a4bb2ebe11b5032dc52e2408**.
+- T1's integration commit **1385081** is on main and has the same Git tree as split tip **511cd5c**. The older T1 contract commit **ba673cb** has equivalent contract contents on main. T2 tip **0570efa** and T3 tip **94fc552** are on main. **21ff761** is an ancestor and both QA document blobs matched that commit at audit start.
+- The reflog showed prior branch switching. The audit ran in an isolated worktree and preserved five uncommitted changes in the original main checkout. Main advanced seven commits to 214c45b during verification. The candidate incorporates them and the combined suite was rerun.
+- **Actual deployed SHA and installed dependencies remain unverified.** Public HTTP establishes behavior only. The service is in a teammate's Render account. The previous report's deployed SHA is historical.
 
-| Area | Executed | Passed | Failed |
-|---|---|---|---|
-| `tests/features` | 156 | 156 | 0 |
-| `tests/rules` (excl. live-network) | 635 | 635 | 0 |
-| `tests/banking` | 113 | 113 | 0 |
-| **Local pytest total** | **904** | **904** | **0** |
-| `audit_integration.py` (black-box HTTP) | 39 | 39 | 0 |
-| T3 ad hoc adversarial probes | 5 | 4 | 1 |
+## Repairs
 
-Full per-requirement mapping: `docs/QA_REQUIREMENTS_MATRIX.md`.
+| Finding | Verified behavior and correction |
+| --- | --- |
+| T1-F1, high on live service | Problem Statement §7.4 requires another account as the INTERNAL recipient. The initial main and public service accepted a same-account transfer. Approval replaced the sender debit with a credit on the same balance entry. The candidate returns exact **400 INVALID_FIELD**. The regression sends the invalid request twice, retries a valid INTERNAL transfer with the same sequence, and verifies both balances, duplicate bytes and the history sum. No authoritative contrary clarification was available. |
+| Compiler, high | The lawful phrase “available funds on the account” read as missing, which dropped matches and could turn HOLD into APPROVE. The candidate reads the pre-event available balance and passes 18 end-to-end cases across amount boundaries, rails, null and case-insensitive memo values, and nested NOT/EITHER. |
+| Compiler, high | Six unsupported fact descriptions matched real facts, including a different history key, a different current-inclusion flag and projected or minimum balances. They now read as missing. The regressions preserve exact mappings for supported variants. |
+| Dependencies | The QA merge removed the OpenAI SDK from requirements.txt, and the 904-pass baseline skipped the SDK test module. Both integration lines restored **openai 3.66.0**. The merged package manifests agree on all seven direct pins, including the runtime httpx2 pin. The offline SDK tests are mandatory. Both cited httpx2 versions exist. The clean install verified **2.18.1**, so that existing pin was retained. |
 
-## Defects found
+[Problem Statement §§7.4, 8.4, 10.2](../Night_Watch_Problem_Statement.pdf) · [Rule Language §§1.4–1.7](../Night_Watch_Rule_Language.pdf) · [Requirement evidence](QA_REQUIREMENTS_MATRIX.md)
 
-### Finding T1-F1 — self-targeted INTERNAL transfer invents a rejection (MEDIUM, owner: T1)
+The concurrent teammate changes also added validated boundaries for nonnegative configuration and customer fields, positive verdict references, and eight regression cases for city-or-district wording and time windows set off by commas.
 
-- **Where**: `app/validation.py:216-219`
-  ```python
-  if event["type"] == "TRANSFER" and event["rail"] == "INTERNAL":
-      target = event["counterparty"]["account_id"]
-      if target == source:
-          raise InvalidRequest("INVALID_FIELD")
-  ```
-- **Repro**: `SESSION_START` with account `A-SELF` balance 50000, then `TRANSFER` with `rail=INTERNAL`, `account_id="A-SELF"`, `counterparty.account_id="A-SELF"` → **`400 INVALID_FIELD`**.
-- **Why it's a defect**: `NIGHT_WATCH_PARALLEL_ENGINEERING_HANDOFF.md` §3.4, co-authored by T1, states explicitly: *"For a self-target transfer, documents do not explicitly forbid it; do not invent validation, let debit/credit arithmetic apply if otherwise valid (clarify if necessary)."* Neither PS nor RL forbids a self-transfer. This check was added without a clarification request and silently rejects a plausible legitimate grader case (e.g. an internal "move funds between my own sub-ledger" test), costing the whole event's score plus any later events whose facts depend on this one having been processed as a money event (history exclusion of the invalid attempt).
-- **Suggested fix** (ready to paste, T1 applies): delete the three-line `if target == source` block; keep only the existing `if target not in accounts: raise InvalidRequest("UNKNOWN_ACCOUNT")` check below it. A self-transfer would then debit and credit the same account in sequence — net balance unchanged, two ledger lines or one net-zero line depending on how `apply` is structured; add a unit test asserting `balance_after` is unchanged and no double-counting occurs.
-- **Severity**: MEDIUM — plausible hidden-test exposure, not a crash/outage/contract violation.
+## Executed results
 
-### Finding OPS-F1 — deployed Render service is behind `main` (LOW, owner: lead/DevOps)
+| Check | Corrected candidate, local | Public service before corrected deployment |
+| --- | --- | --- |
+| Full pytest | **966 passed, 0 skipped**. Banking 141, rules 669, features 156 | — |
+| HTTP integration audit | **39/39** | **39/39** |
+| Official Night 0 replay | **21/21** deliveries over 3 fresh sessions | **21/21** deliveries over 3 fresh sessions |
+| 30 concurrent transfers | 20 APPROVE, 10 INSUFFICIENT_FUNDS, exact sequence balances. Slowest **55.6 ms** | Same results. Slowest **450.0 ms** |
+| Gap, pending duplicate, conflicting duplicate and repeat LEGIT | Exact response bytes and balances, **1.502 s** across the gap | Same checks passed, **1.585 s** |
+| INTERNAL self-target | Exact **400 INVALID_FIELD**, no ledger, sequence or history change | **Failed**, 200 APPROVE with a +40 balance change |
+| HTTPS health | Local HTTP 200 with exact body | HTTPS 200 with exact body and certificate verification, **155 ms** warm |
 
-- **What**: the live service at `https://night-watch-lujh.onrender.com` was deployed from commit `911e07a`. `main` has since advanced to `d52b600` (T1's integration-audit fixes). Auto-deploy was left ON, so Render *should* have redeployed automatically on push — this was not reconfirmed in this audit because it requires the Render API key, which was not resupplied this session and is never stored.
-- **Action needed**: before freeze, re-verify the live deploy's commit hash matches `main`'s HEAD, either via the Render dashboard or by re-supplying the API key for a one-off check.
-- **Severity**: LOW procedurally, but becomes CRITICAL if unverified at freeze time (wrong artifact submitted).
+Night 0 included the concurrent [4, 3] wave. Sequence 6 returned **HOLD**, reason **ACCOUNT_TAKEOVER**, matched **R-ATO-03**, no actions and balance **65,000**. Its exact facts were SIM swap 15 minutes ago, new payee true, 0 earlier outgoing payments in 10 minutes and 2 failed logins in 45 minutes. The highest replay latency was 56.6 ms local and 412.1 ms public. These are sampled warm measurements against the 8 s request limit. The feature benchmark averaged **3.08 ms** across all 49 feature calls with 2,000 synthetic historical events and 50 accounts. [Official fixture](../Night_Watch_Night_0.json)
 
-### Finding OPS-F2 — `httpx2` pin drift (LOW, owner: whoever owns requirements.txt)
+The exact dependency install used a fresh Windows Python 3.12.9 environment, pip install -r requirements.txt and a clean pip check. Direct versions were FastAPI 0.121.2, Uvicorn 0.38.0 with standard extras, httpx 0.28.1, httpx2 2.18.1, OpenAI 3.66.0, pytest 9.1.1 and pytest-asyncio 1.4.0. The one test warning was a Starlette/AnyIO deprecation. The 20 OpenAI SDK tests used an in-process transport. No live provider credential was available for this audit.
 
-- **What**: `requirements.txt` pins `httpx2==2.18.1`; the environment this audit ran in has `httpx2==2.16.0` installed (a transitive dependency of `openai`, used by T1's own `tests/banking/*` for `ASGITransport`/`AsyncClient`). Tests passed anyway because the two versions are API-compatible for the methods used, but a clean `pip install -r requirements.txt` on a fresh machine would install `2.18.1`, which was not what was actually tested here.
-- **Action needed**: re-pin to the version actually verified (`2.16.0`) or explicitly test against `2.18.1` before relying on the pin.
-- **Severity**: LOW — reproducibility risk, not a functional defect.
+## Interpretations and release gates
 
-## Everything else: no new defects found
-
-Extensive existing coverage (904 tests + 39 black-box checks) already exercises: Night 0 full replay with true concurrent `[4,3]` wave at 3 stagger values, 16 simultaneous isolated sessions, duplicate/mismatch/stale-seq handling, 30-concurrent burst with exact balance sequencing, hold-capacity exhaustion with `matched_rules` preservation, freeze propagation, FRAUD/LEGIT verdict settlement (including conflicting/repeated verdicts — no extra money effect), consecutive gap timers, all 9 official error codes with `{"error":"CODE"}` bodies and no FastAPI-default leakage, the full 49/8/36 feature registry audited against the PDF, the registry-drift test between T2's semantics and T3's registry (confirms my earlier Finding T2-1 is resolved), and the dead `RuleResult` fallback removal (confirms my earlier Finding T2-2 is resolved).
-
-Ad hoc probes this session additionally confirmed: `NaN` in a raw JSON body is correctly rejected as `MALFORMED_JSON` (not a 500), integers beyond `2**63` are handled correctly via Python's arbitrary precision with no overflow (correctly declined for insufficient funds), and exact-duplicate TRANSFER requests return byte-identical cached responses including `explanation`.
-
-## Unverified (not executed this session)
-
-- Sustained load/soak beyond ~30 concurrent requests.
-- Mutation-testing adequacy pass (P2, time-boxed out).
-- Live LLM-fallback compiler path (`tests/rules/test_llm_openai.py`, `live_openai.py` were excluded — require network/API key).
-- Frontend (none exists in this repo; N/A).
-
-## Fixes applied by this audit
-
-None in T1/T2 code (out of scope by session rule). T3 code required no changes — 156/156 tests already green, registry still 49/8/36 against the PDF.
-
----
-
-## FINAL GO / NO-GO
-
-**CONDITIONAL GO.**
-
-- All mandatory P0 contract, Night 0, ledger, concurrency, and feature-registry gates PASS with executable evidence (904 local tests + 39 black-box HTTP checks, zero failures).
-- One MEDIUM defect (T1-F1, self-transfer) is a real but narrow hidden-test exposure — fix is a 3-line deletion, ready to paste, not yet applied (outside my authorized scope this session).
-- Two LOW operational items (OPS-F1 deploy-commit staleness, OPS-F2 dependency pin drift) need a 5-minute reconfirmation before freeze, not a code change.
-- No critical/high defects, no unexpected 5xx, no reference-oracle mismatches, no unresolved P0 item.
-
-**Next action**: T1 applies the `validation.py` fix for T1-F1 and reruns `tests/banking` + `audit_integration.py`; lead reconfirms the live Render deploy matches `main`'s HEAD before 22:00 BDT freeze. Evidence paths: `docs/QA_REQUIREMENTS_MATRIX.md`, this file, `scripts/audit_integration.py` output above.
+- Runtime cases verify all **93** official meanings compile in two desk-style sentence shapes. Held-out, nested and differential tests add coverage. Arbitrary new paraphrases and the live provider path remain unverified. Compilation can fail with 422 on unsupported translation, and the optional fallback is bounded by the request deadline.
+- The published documents leave multiple-match outcome and reason aggregation underspecified. The implementation takes the most severe matched decision, keeps first occurrences of non-NONE reasons in evaluation order, and stops on a matching stop rule. Consecutive gaps advance to the lowest buffered sequence. Duplicate identity uses structural JSON including received_at. Repeated or conflicting verdicts settle funds at most once. A later FRAUD verdict on an earlier transfer can still mark its payee. No official clarification was found for these interpretations. The companion Participant Guidelines were unavailable.
+- Confirm from Render the live SHA, installed packages, start command, one worker and one instance, resource plan, secret configuration by presence only, and Auto-Deploy Off. Then repeat the public regressions on that exact SHA. Cold-start readiness and continuity through the 48-hour evaluation window are unverified.
+- GitHub reports the repository is private. Organizer access, explanation video and submission receipt are unverified. Submission lock is **10 December 2026, 22:00 BDT**. Evaluation ends **12 December 2026, 22:00 BDT**. [Problem Statement §§12–13](../Night_Watch_Problem_Statement.pdf)
