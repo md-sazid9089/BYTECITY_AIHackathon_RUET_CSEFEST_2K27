@@ -1,12 +1,13 @@
 # Night Watch runtime + test deps.
 # Pins reflect what Phase-2 integration actually ran against.
-# T1/T2 may ADD their own entries (DB driver, LLM client, etc.) — please don't
+# T1/T2 may ADD their own entries (DB driver, etc.) — please don't
 # unpin or remove these without talking to T3 first.
 
 fastapi==0.121.2
 uvicorn[standard]==0.38.0
 httpx==0.28.1
-httpx2==2.18.1
+httpx2==2.16.0
+openai==3.66.0
 
 # tests
 pytest==9.1.1
