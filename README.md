@@ -35,7 +35,9 @@ The replay checks `GET /health`, sends sequence 4 just ahead of 3, and compares 
 | `GET` | `/health` | None | `200 {"status":"ok"}` |
 | `POST` | `/decide` | One JSON event | `200` with an acknowledgment or a money decision |
 
-Every event includes `session_id`, `seq`, `type`, `ts`, and `received_at`. A night begins with `SESSION_START` at sequence 1 and ends with `SESSION_END`. Use a fresh session ID for each run and timestamps with the Dhaka offset `+06:00`. Money decisions include the reason codes, matched rule IDs, actions, available balance, and explanation. Events that reach the rule engine also return the relevant built-in and historical facts.
+Every event includes `session_id`, `seq`, `type`, `ts`, and `received_at`. A night begins with `SESSION_START` at sequence 1 and ends with `SESSION_END`. Use a fresh session ID for each run and timestamps with the Dhaka offset `+06:00`. A retry uses the same session ID, sequence, and payload. Its top-level `received_at` may differ.
+
+Money decisions include reason codes, matched rule IDs, actions, available balance, and an explanation. For events that reach the rule engine, the strictest matched decision wins in this order: `DECLINE` > `HOLD` > `APPROVE`. Only rules with the winning decision contribute reason codes. The engine returns `["NONE"]` when those rules supply no other reason.
 
 See the full request example, event fields, response shapes, and error codes in the [API reference](docs/API.md).
 
@@ -67,29 +69,11 @@ flowchart LR
 
 ## Verification
 
-```sh
-python -m pytest -q
-python scripts/bench_features.py
-```
-
-| Check | Verified result |
-| --- | --- |
-| Test suite | 924 passed with no provider credentials and mocked provider tests |
-| Local HTTP replay | All 7 Night 0 deliveries passed in each of 3 runs |
-| Local HTTP integration audit | 39 passed, including 16 concurrent Night 0 sessions |
-| Concurrent debit burst | 30 requests, 20 approvals and 10 declines, with balances applied in sequence |
-| Keyword audit | 49/49 history features, 8/8 built-ins, and 36/36 event paths matched |
-| Independent reliability audit | Night 0 328/328 checks over HTTP; 230 random nights, 50,466/50,466 checks against a separate reference model; 377/377 attack checks; 171,000/171,000 feature comparisons; no request over 8 s. [Report](docs/FINAL_RELIABILITY_AUDIT.md) |
-
-The [verification record](docs/INTEGRATION_AUDIT.md) includes the exact commands and test conditions.
+Run `python -m pytest -q` from the repository root. The submission checkout passed **967 tests**, **21/21 Night 0 deliveries**, and **39/39 HTTP integration checks**. The 30-request debit burst returned 20 approvals and 10 insufficient-funds declines with balances applied in sequence. Reproduction commands and historical hosted results are in the [verification report](docs/QA_FINAL_REPORT.md).
 
 ## Deployment and scope
 
-Run a single worker and one instance behind public HTTPS. Sessions live in process memory, so a restart loses active state and stored responses. The built-in rule compiler works without credentials. The [deployment guide](docs/DEPLOY_NOTES.md) covers optional model configuration, hosted smoke tests, and submission requirements.
-
-To turn on the compile-time model fallback, set these in the host's secret store (placeholders in [`.env.example`](.env.example)): `NIGHT_WATCH_LLM=1`, `NIGHT_WATCH_LLM_PROVIDER=openai`, `NIGHT_WATCH_LLM_MODEL=gpt-4.1-mini` and `OPENAI_API_KEY`. `requirements.txt` installs the tested `openai` SDK. Without these the built-in reader handles the desk's standard wording on its own.
-
-When several rules match, the strictest decision wins. The first analyst verdict settles an open hold. These are implementation choices for cases the supplied material leaves open. See [integration notes](docs/INTEGRATION_ISSUES.md) for the complete list and compiler limitations.
+Run a single worker and one instance behind public HTTPS. Sessions live in process memory, so a restart loses active state and stored responses. The built-in rule compiler works without credentials. See the [deployment and submission checklist](docs/DEPLOY_NOTES.md) for provider configuration, hosted smoke tests, and the three submission links.
 
 ## Team and references
 
@@ -99,6 +83,6 @@ When several rules match, the strictest decision wins. The first analyst verdict
 | Samprity Haque | Natural-language compiler, rule evaluator, and optional model fallback |
 | Syed Mohammed Sazid Ullah | Fact registry, feature engine, and replay tooling |
 
-Development used Codex and GitHub Copilot for banking implementation and verification, and Claude for feature-engine implementation and review, and for the rule compiler, evaluator, model fallback and their tests. The optional compile-time fallback calls OpenAI `gpt-4.1-mini`. [Banking worklist](TAYEB_WORKLIST.md) · [Feature-engine handoff](docs/T3_HANDOFF.md)
+Development used Codex and GitHub Copilot for banking implementation and verification. Claude assisted with the feature engine, the rule compiler and evaluator, the model fallback, and tests. The hosted setup recorded in the verification report uses OpenAI `gpt-4.1-mini` as its optional compile-time fallback.
 
 [Problem Statement](Night_Watch_Problem_Statement.pdf) · [Rule Language](Night_Watch_Rule_Language.pdf) · [Official Night 0 fixture](Night_Watch_Night_0.json) · [MIT License](LICENSE)

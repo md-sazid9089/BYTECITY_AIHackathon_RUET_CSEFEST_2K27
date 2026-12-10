@@ -1,6 +1,6 @@
 # Deployment and submission
 
-[Project home](../README.md) · [Verification results](INTEGRATION_AUDIT.md) · [Official requirements, Problem Statement §§4, 12–13](../Night_Watch_Problem_Statement.pdf)
+[Project home](../README.md) · [Verification results](QA_FINAL_REPORT.md) · [Official requirements, Problem Statement §§4, 12–13](../Night_Watch_Problem_Statement.pdf)
 
 ## Runtime
 
@@ -18,26 +18,26 @@ The host normally provides `PORT`. For a manual deployment, set it to the port t
 
 ## Optional compile-time model
 
-The compiler reads the desk's standard wording locally. The model fallback is opt-in, and the standard build installs the OpenAI SDK. Set the following environment variables to use OpenAI for rules that the local parser cannot fully interpret.
+The compiler reads the desk's standard wording locally. The standard build installs the OpenAI SDK. Provider credentials allow the compiler to use a model for rules it cannot fully interpret. Set `NIGHT_WATCH_LLM=0` to use only the built-in compiler.
 
 | Variable | Value |
 | --- | --- |
-| `NIGHT_WATCH_LLM` | Set to `1` to enable fallback. |
-| `NIGHT_WATCH_LLM_PROVIDER` | Set to `openai`. Provider selection defaults to Anthropic. |
-| `NIGHT_WATCH_LLM_MODEL` | Set explicitly for OpenAI. The recorded live tests used `gpt-4.1-mini`. |
+| `NIGHT_WATCH_LLM` | Defaults to `1`. Set to `0` to disable fallback even when credentials are present. |
+| `NIGHT_WATCH_LLM_PROVIDER` | Defaults to `openai`. |
+| `NIGHT_WATCH_LLM_MODEL` | Overrides the provider's default. OpenAI defaults to `gpt-4.1-mini`. |
 | `OPENAI_API_KEY` | Set through the host's secret store. |
 | `NIGHT_WATCH_COMPILE_BUDGET` | Optional compiler budget in seconds. Default `4.5`. |
 | `NIGHT_WATCH_LLM_CONCURRENCY` | Optional cap on parallel provider calls per event loop. Default `8`. |
 | `NIGHT_WATCH_LLM_MAX_TOKENS` | Optional OpenAI completion-token cap. Default `4096`. |
 | `NIGHT_WATCH_LLM_REASONING_EFFORT` | Optional provider setting for a compatible reasoning model. Leave unset for the tested model. |
 
-For Anthropic, install the `anthropic` SDK, set `NIGHT_WATCH_LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, and configure `NIGHT_WATCH_LLM_MODEL` if overriding the application's default. The recorded live provider evaluation used OpenAI. Keep credentials in the process environment or host secret store. The service does not load a repository `.env` automatically. `.env` is git-ignored; [`.env.example`](../.env.example) lists the variables with placeholders. If `openai` is not installed, or any of the first four variables is missing, the fallback stays off without an error and only the built-in reader runs, so check one fallback compile on the host (see below).
+For Anthropic, install the `anthropic` SDK, set `NIGHT_WATCH_LLM_PROVIDER=anthropic` and `ANTHROPIC_API_KEY`, and set `NIGHT_WATCH_LLM_MODEL` to override the default model. The recorded live provider evaluation used OpenAI. Keep credentials in the process environment or host secret store. The service reads the process environment directly. With missing credentials, a missing SDK, or fallback disabled, the built-in reader handles compilation on its own. [Environment example](../.env.example)
 
-Model calls can occur at session start or rules update. The health route and payment evaluator work independently of the provider. Read the [rule engine handoff](T2_HANDOFF.md) for the failure behavior and [live evaluation](RULES_STATUS.md) for prior results.
+Model calls can occur at session start or rules update. The health route and payment evaluator work independently of the provider. See [compilation and failure behavior](T2_HANDOFF.md) and the [earlier live evaluation](QA_FINAL_REPORT.md#earlier-verification).
 
 ## Smoke test the public host
 
-Set `BASE_URL` to the deployed HTTPS base URL without a trailing slash. Run the following from outside the deployment environment before the contest freeze.
+Set `BASE_URL` to the deployed HTTPS base URL without a trailing slash. The earlier hosted check used [Night Watch on Render](https://night-watch-lujh.onrender.com). Before the submission lock, confirm the deployed revision includes the winning-reason and duplicate-delivery fixes, then run these commands from outside the deployment environment.
 
 ```sh
 curl -fsS "$BASE_URL/health"
@@ -45,17 +45,17 @@ python scripts/replay_night0.py "$BASE_URL" Night_Watch_Night_0.json --health --
 python scripts/burst_test.py "$BASE_URL"
 ```
 
-Expect the exact healthy status and body, seven passing deliveries in each replay, and a passing 30-request burst. The replay and burst create their own sessions. If enabling the fallback, also check that deployment credentials and the selected model are configured, and test one compile that actually exercises the fallback before freezing the release.
+Expect HTTP 200 with `{"status":"ok"}`, seven passing deliveries in each replay, and a passing 30-request burst. The replay and burst create their own sessions. If enabling the fallback, verify the host settings with a rule that exercises the model path. The recorded Render free plan can sleep when idle, and a worker restart loses in-memory sessions. [Hosted evidence](QA_FINAL_REPORT.md#earlier-verification)
 
 ## Submission checklist
 
 The Problem Statement calls for the service base URL, a public repository or organizer access to a private repository, and an explanation video. For this round the submission lock is **10 December 2026 at 22:00 Bangladesh time (UTC+06:00)**. The evaluation window ends **12 December 2026 at 22:00 Bangladesh time**. The Problem Statement prohibits commits and redeploys after the lock.
 
-- [ ] Record the deployed HTTPS base URL and the Git commit running there.
-- [ ] Run the public smoke checks and record the results.
+- [ ] Confirm the submission revision is deployed and record its HTTPS base URL and Git commit.
+- [ ] Run the public smoke checks against that revision and record the results.
 - [ ] Confirm that the organizer can access the submitted repository. [GitHub repository](https://github.com/md-sazid9089/BYTECITY_AIHackathon_RUET_CSEFEST_2K27)
 - [ ] Record an explanation video. Show the health response, the out-of-order Night 0 wave, and the sequence 6 decision, facts, and balance. Explain how rules are compiled and how a hold affects available balance.
 - [ ] Submit the three links through the organizer's form and confirm receipt.
 - [ ] Keep the running instance available for the evaluation window.
 
-Local checks are recorded in the [verification report](INTEGRATION_AUDIT.md). The hosted URL, organizer access, explanation video, and form receipt are unverified in this repository. GitHub currently reports the repository as private.
+The earlier hosted verification recorded deployment `3b2a6e2` with automatic deploys disabled. The local submission checks include application commit `6bdb9a0`. The deployed submission revision, organizer access, explanation video, and form receipt still need confirmation. [Verification report](QA_FINAL_REPORT.md)

@@ -1,6 +1,6 @@
 # Fact and feature engine
 
-[Project home](../README.md) · [Rule Language, §2](../Night_Watch_Rule_Language.pdf) · [Verification](INTEGRATION_AUDIT.md)
+[Project home](../README.md) · [Rule Language, §2](../Night_Watch_Rule_Language.pdf) · [Verification](QA_FINAL_REPORT.md)
 
 **Workstream:** Syed Mohammed Sazid Ullah.
 
@@ -49,7 +49,7 @@ Built-ins return `null` outside their supported event types. [Built-in implement
 - With a defined matching key and no qualifying values, count, sum, and distinct yield 0. Max, latest, and minutes-since yield `null`.
 - Latest selects the qualifying event with the newest `ts`, breaking a timestamp tie in favor of the later history entry. A missing field on that event yields `null`. An empty string remains a value.
 - All history features use earlier processed events. The six inclusive variants also consider the current event if it qualifies: `f.agents_90m`, `f.card_max_120m`, `f.cp_senders_30m`, `f.out_sum_30m_inc`, `f.senders_15m`, and `f.senders_to_cp_60m`.
-- Processed declines and holds remain part of history, including frozen-account and insufficient-funds attempts. The banking sequencer excludes invalid, duplicate, and skipped events.
+- Processed declines and holds remain part of history, including frozen-account and insufficient-funds attempts. The banking sequencer excludes invalid, skipped, and duplicate deliveries, including retries with a new delivery timestamp.
 
 ## Cache and verification
 
@@ -61,6 +61,6 @@ python scripts/audit_registry.py
 python scripts/bench_features.py
 ```
 
-The benchmark uses 2,000 synthetic events across 50 accounts and sums time for all 49 feature calls. The latest measured result is in the [verification record](INTEGRATION_AUDIT.md). Replay and concurrency commands are documented there as well.
+The benchmark uses 2,000 synthetic events across 50 accounts and sums time for all 49 feature calls. The [verification report](QA_FINAL_REPORT.md) records the measured time, replay, and concurrency checks.
 
 Development used Claude for code generation and review.

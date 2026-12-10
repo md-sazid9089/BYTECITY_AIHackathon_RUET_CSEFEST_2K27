@@ -19,7 +19,7 @@ Every event has the following envelope.
 | `seq` | positive integer | Start at 1 and increment by one for each new event. Use the original value when retrying. |
 | `type` | string | One of the event names below. |
 | `ts` | timestamp | Event time, in `YYYY-MM-DDTHH:MM:SS+06:00` format. |
-| `received_at` | timestamp | Delivery time in the same format, at or after `ts`. Preserve it when retrying. |
+| `received_at` | timestamp | Delivery time in the same format, at or after `ts`. It may differ on a retry. |
 
 ### Event types
 
@@ -105,6 +105,8 @@ The following response is from sequence 6 of the [full Night 0 replay](../Night_
 
 Money responses use `APPROVE`, `HOLD`, or `DECLINE`. A freeze adds one `{"type":"FREEZE","account_id":"..."}` action. `balance_after` is the available balance after debits, credits, and reservations. If the event reaches the rule engine, `facts` contains the built-ins and historical features referenced by enabled rules, including references after a stop or in short-circuited conditions. A referenced value that is missing returns `null`. Raw `event.*` paths are excluded from the response. System decisions made before rule evaluation can omit `facts`.
 
+The rule engine chooses the strictest matched decision, in the order `DECLINE` > `HOLD` > `APPROVE`. `matched_rules` includes every rule that matched during evaluation. `reason_codes` includes only reasons from rules with the winning decision, deduplicated in evaluation order. If those rules supply no reason other than `NONE`, the result is `["NONE"]`. If no rule matches, the configured default applies. Ledger checks can supply their own reasons, such as `INSUFFICIENT_FUNDS` or `HOLD_CAPACITY_EXCEEDED`.
+
 ## Errors and retries
 
 An error body has one field, `{"error":"CODE"}`.
@@ -117,10 +119,10 @@ An error body has one field, `{"error":"CODE"}`.
 | 400 | `UNKNOWN_TYPE` | The event type is unsupported. |
 | 400 | `UNKNOWN_SESSION` | The session has no registered start. |
 | 400 | `UNKNOWN_ACCOUNT` | The source or internal destination account is absent from the session. |
-| 409 | `PAYLOAD_MISMATCH` | The sequence is already buffered or stored with a different payload. |
+| 409 | `PAYLOAD_MISMATCH` | The sequence is already buffered or stored and a field other than the top-level `received_at` differs. |
 | 409 | `STALE_SEQ` | The sequencer has already moved past the missing sequence. |
 | 422 | `COMPILATION_FAILED` | A start or rules update could not be fully compiled. |
 | 501 | `NOT_IMPLEMENTED` | The implementation rejects a new sequence after session end, or cannot evaluate a payment because required modules are missing. |
 | 504 | `REQUEST_TIMEOUT` | The request exhausted the service budget outside the ruleset compilation failure path. |
 
-A 400 leaves state and sequence unchanged, so send a corrected event at the same sequence. A 422 consumes the sequence and is replayable. Retry with the same JSON values, including `received_at` and extra fields. Object key order is ignored. The grader allows 8 seconds per request and uses a 1,500 ms gap wait. See the [banking engine](BANKING_STATUS.md) for the sequencer and ledger lifecycle.
+A 400 leaves state and sequence unchanged, so send a corrected event at the same sequence. A 422 consumes the sequence and is replayable. Retry with the same session ID, sequence, and JSON values, including extra fields. The duplicate comparison ignores object key order and the top-level `received_at`. Validation still requires a valid timestamp. A pending duplicate shares the original result and a completed duplicate receives the original status and body. The grader allows 8 seconds per request and uses a 1,500 ms gap wait. See the [banking engine](BANKING_STATUS.md) for the sequencer and ledger lifecycle.

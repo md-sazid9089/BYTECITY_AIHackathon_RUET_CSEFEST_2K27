@@ -1,7 +1,7 @@
 """Replay the official Night 0 fixture against a live Night Watch service.
 
 Usage:
-    python scripts/replay_night0.py <BASE_URL> docs/Night_Watch_Night_0.json [--runs N] [--health]
+    python scripts/replay_night0.py <BASE_URL> Night_Watch_Night_0.json [--runs N] [--health]
 
 Each run uses a fresh unique session_id (substituted into every event).
 Deliveries follow fixture order. For "seq" waves we send one and await
@@ -250,7 +250,7 @@ async def main_async(base_url: str, fixture_path: Path, runs: int, do_health: bo
 def main() -> None:
     ap = argparse.ArgumentParser()
     ap.add_argument("base_url", help="e.g. http://localhost:8000")
-    ap.add_argument("fixture", type=Path, help="docs/Night_Watch_Night_0.json")
+    ap.add_argument("fixture", type=Path, help="path to Night_Watch_Night_0.json")
     ap.add_argument("--runs", type=int, default=1)
     ap.add_argument("--health", action="store_true", help="also test GET /health")
     args = ap.parse_args()

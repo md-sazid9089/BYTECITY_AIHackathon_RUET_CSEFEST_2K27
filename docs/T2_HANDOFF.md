@@ -1,6 +1,6 @@
 # Rule compiler and evaluator
 
-[Project home](../README.md) · [Rule Language](../Night_Watch_Rule_Language.pdf) · [Rule tests and model evaluation](RULES_STATUS.md)
+[Project home](../README.md) · [Rule Language](../Night_Watch_Rule_Language.pdf) · [Rule tests and model evaluation](QA_FINAL_REPORT.md)
 
 **Workstream:** Samprity Haque.
 
@@ -13,7 +13,7 @@
 3. If enabled, the [model fallback](../app/rules/llm_fallback.py) can propose a structured AST when the grammar needs help. The candidate is checked for allowed facts, valid comparison and outcome types, and evidence for the conditions in the original rule text. The fallback uses bounded concurrency and retry, and the compiler caches reusable translations by exact text and keyword-table digest.
 4. If an optional model is unavailable or returns an unusable candidate, a usable grammar result can still be retained. A rule with no acceptable interpretation causes the entire update to fail.
 
-The compiler's default provider budget is 4.5 seconds. The HTTP engine wraps compilation with its own remaining request deadline and reserves 50 ms for the failure response. See the [deployment guide](DEPLOY_NOTES.md) for provider flags and dependencies.
+The compiler's default budget is 4.5 seconds. The HTTP engine also enforces the remaining request deadline and reserves 50 ms for the failure response. Time waiting for an earlier sequence can shorten the time available for compilation. See the [deployment guide](DEPLOY_NOTES.md) for provider flags and dependencies.
 
 ## Evaluation
 
@@ -21,7 +21,7 @@ The compiler's default provider budget is 4.5 seconds. The HTTP engine wraps com
 
 The engine echoes every known built-in and historical fact referenced by an enabled rule, even if a condition short-circuited or a stop prevented that rule from running. Missing values become `null`. Raw event paths are used in evaluation and excluded from the response. [HTTP contract](API.md)
 
-When multiple rules match, the current policy is `DECLINE` over `HOLD` over `APPROVE`, with unique non-`NONE` reasons in evaluation order. A matched `DECLINE` can request a freeze. The ruleset's default applies if none match. [Integration policies](INTEGRATION_ISSUES.md)
+When multiple rules match, the strictest decision wins in the order `DECLINE` > `HOLD` > `APPROVE`. Reasons come from matched rules with that winning decision, in evaluation order and without duplicates. The result is `["NONE"]` when no other winning reason exists. Every rule that matched remains in `matched_rules`. A matched `DECLINE` can request a freeze. The ruleset's default applies if none match. [HTTP contract](API.md)
 
 ## Entry points
 
@@ -33,4 +33,4 @@ When multiple rules match, the current policy is `DECLINE` over `HOLD` over `APP
 | [`app/rules/evaluator.py`](../app/rules/evaluator.py) | `evaluate_rules(ruleset, resolve_fact)` and `aggregate_matches()` |
 | [`app/contracts.py`](../app/contracts.py) | Shared `RuleResult` and `FactContext` types |
 
-Run `python -m pytest tests/rules -q` for the focused suite or `python tests/rules/bench_rules.py` for the microbenchmark. The prior live OpenAI study and the latest local verification are recorded in the [rule evaluation report](RULES_STATUS.md) and [integration audit](INTEGRATION_AUDIT.md).
+Run `python -m pytest tests/rules -q` for the focused suite or `python tests/rules/bench_rules.py` for the microbenchmark. The [verification report](QA_FINAL_REPORT.md) includes prior live OpenAI results and the latest local checks.

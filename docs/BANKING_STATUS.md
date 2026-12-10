@@ -1,6 +1,6 @@
 # Banking engine
 
-[Project home](../README.md) · [HTTP API](API.md) · [Verification](INTEGRATION_AUDIT.md)
+[Project home](../README.md) · [HTTP API](API.md) · [Verification](QA_FINAL_REPORT.md)
 
 Tayeb's banking workstream owns validation, session sequencing, response replay, ledger effects, and history. It integrates the rule compiler and fact resolver through the shared types in [`app/contracts.py`](../app/contracts.py).
 
@@ -11,7 +11,7 @@ Tayeb's banking workstream owns validation, session sequencing, response replay,
 3. [`app/engine.py`](../app/engine.py) prepares the result. A session start or rules update compiles its ruleset. A money event follows the ledger pipeline. An analyst verdict prepares any settlement and fraud-payee addition.
 4. The sequencer commits prepared state changes, the history entry, and its stored response in one event-loop turn. Requests for an identical pending sequence share the result. Completed duplicates return the exact stored status and body, including a cached 422, even after later rule changes or session end.
 
-An HTTP 400 leaves its slot open for correction. A differing payload for a buffered or stored sequence returns `409 PAYLOAD_MISMATCH`. A skipped slot returns `409 STALE_SEQ` on a late arrival. Payload identity includes extra JSON fields and `received_at`. A compile failure returns HTTP 422 and advances the sequencer. A failed start keeps its configured accounts and default. A failed update retains the previous rules or default.
+An HTTP 400 leaves its slot open for correction. Duplicate delivery identity uses the session ID, sequence, and type-strict JSON payload, including extra fields. The comparison ignores object key order and the top-level `received_at`. A differing payload for a buffered or stored sequence returns `409 PAYLOAD_MISMATCH`. A skipped slot returns `409 STALE_SEQ` on a late arrival. A compile failure returns HTTP 422 and advances the sequencer. A failed start keeps its configured accounts and default. A failed update retains the previous rules or default.
 
 ## Money and analyst verdicts
 
@@ -33,6 +33,6 @@ A `LEGIT` verdict captures the reservation and credits any internal destination 
 - A session's rules, balances, holds, frozen accounts, fraud payees, event history, and stored responses are isolated from other sessions.
 - The fact resolver sees the earlier processed events in sequence order, including held and declined attempts. Invalid, duplicate, and skipped events never enter history. A rules update preserves earlier history.
 - State and replay records are held in memory for the life of the process. Use one worker and one deployed instance. [Deployment runbook](DEPLOY_NOTES.md)
-- The HTTP timeout and post-session behavior are implementation policies. [Integration notes](INTEGRATION_ISSUES.md)
+- A new sequence after session end receives `501 NOT_IMPLEMENTED`. The request budget is 7.9 seconds, including sequence and compilation waits. [Response codes](API.md#errors-and-retries)
 
-Banking tests cover validation, reordering, cache replay, gap expiry, isolation, freeze and funds precedence, internal credits, holds, Dhaka-midnight capacity, verdicts, and concurrency. Run `python -m pytest tests/banking -q` or use the [full HTTP integration commands](INTEGRATION_AUDIT.md).
+Banking tests cover validation, reordering, cache replay, gap expiry, isolation, freeze and funds precedence, internal credits, holds, Dhaka-midnight capacity, verdicts, and concurrency. Run `python -m pytest tests/banking -q` or use the [full HTTP integration commands](QA_FINAL_REPORT.md#reproduce-the-checks).
