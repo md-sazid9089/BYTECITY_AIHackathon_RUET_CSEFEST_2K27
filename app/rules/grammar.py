@@ -318,6 +318,17 @@ def protect(s: str, store: Store) -> str:
 
     s = re.sub(r"\s*,?\s*\bignoring\s+(?:the\s+)?(?:upper\s+and\s+lower\s+)?case\b\s*,?", " ignoring_case ", s)
     s = _VALUE_LIST_RE.sub(_vl, s)
+    # current-exclusion remarks first, so "not counting this one" never reads as inclusion
+    s = re.sub(
+        r"\s*,?\s*\b(?:not\s+counting|without\s+counting|excluding|leaving\s+out|apart\s+from|other\s+than|besides)\s+(?:this|the\s+current|the\s+present)(?:\s+(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment))?(?:\s+(?:itself))?\b\s*,?",
+        " _exc_ ",
+        s,
+    )
+    s = re.sub(
+        r"\s*,?\s*\b(?:with\s+)?(?:this|the\s+current)\s+(?:one|event|payment|transaction|transfer)\s+(?:not\s+included|not\s+counted|excluded|does\s+not\s+count|doesn't\s+count)\b\s*,?",
+        " _exc_ ",
+        s,
+    )
     # current-inclusion remarks are often set off by commas
     s = re.sub(
         r"\s*,?\s*\b(?:including|counting|plus|together\s+with)\s+(?:this|the\s+current|the\s+present)(?:\s+(?:one|event|payment|transaction|transfer|cash-?out|card\s+payment))?(?:\s+(?:too|as\s+well|itself))?\b\s*,?",
@@ -983,9 +994,9 @@ def make_grounder(store: Store, uncertain: list[str]):
             s_now = s_now.replace("_inc_", " ")
             inc = True
             s_now = _INC_RE.sub(" ", s_now)
-        elif _EXC_RE.search(s_now):
+        elif "_exc_" in s_now or _EXC_RE.search(s_now):
             inc = False
-            s_now = _EXC_RE.sub(" ", s_now)
+            s_now = _EXC_RE.sub(" ", s_now.replace("_exc_", " "))
         # fixed feature filters that look like thresholds
         s_now = _FILTER_BIG.sub(" _big_ ", s_now)
         s_now = _FILTER_SMALL.sub(" _small_ ", s_now)
